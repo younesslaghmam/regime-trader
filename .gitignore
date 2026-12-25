@@ -32,3 +32,11 @@ design-extract-output/
 .DS_Store
 .vscode/
 .idea/
+
+# Local trading data and development backups
+logs/
+state/
+.env
+safety_patch_backup/
+config/settings.baseline.yaml
+regime_safety_patch.py
