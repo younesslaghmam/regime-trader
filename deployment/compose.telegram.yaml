@@ -1,0 +1,23 @@
+services:
+  paper-telegram:
+    build:
+      context: .
+      dockerfile: Dockerfile.telegram
+    env_file:
+      - ../state/telegram.env
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - monitor-state:/monitor:ro
+      - telegram-state:/notifications
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  telegram-state:
