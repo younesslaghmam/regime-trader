@@ -54,7 +54,7 @@ strategy:
       direction: long
     euphoria:
       gross_exposure: 0.95
-      leverage: 1.25
+      leverage: 1.0
       direction: long
   # Only rebalance when target weight drifts more than this from current weight.
   rebalance_threshold: 0.05
@@ -65,8 +65,8 @@ strategy:
 
 risk:
   # The safety net. These run INDEPENDENTLY of the strategy and have veto power.
-  max_risk_per_trade: 0.01     # risk at most 1% of equity per position
-  max_leverage: 1.25
+  max_risk_per_trade: 0.005     # risk at most 1% of equity per position
+  max_leverage: 1.00
   max_position_weight: 1.00    # cap any single name at this fraction of equity
   max_correlation: 0.80        # block a new position correlated above this
   # Circuit breakers (drawdown is measured from the running equity peak):
@@ -82,7 +82,7 @@ backtest:
   step_days: 126               # walk-forward step
   slippage_bps: 5              # round-trip slippage assumption, basis points
   commission_bps: 0
-  initial_equity: 100000
+  initial_equity: 500
 
 portfolio:
   # Cross-sectional momentum + HMM regime overlay + volatility targeting.
@@ -106,7 +106,7 @@ portfolio:
   daily_derisk: false          # cash-gate removed (see regime_gross note) -> no de-risk-to-cash
   target_vol: 0.09             # annualised vol target (keeps drawdown < ~10%)
   vol_lookback: 20             # trailing window for realised-vol estimate
-  max_leverage: 1.50           # cap on basket gross exposure
+  max_leverage: 1.0           # cap on basket gross exposure
   # This strategy's regime overlay works best with fewer regimes than the global
   # hmm setting: 6-7 regimes fragment the signal and backtest materially worse
   # (Sharpe 1.28 @ 5 regimes vs 0.90 @ 7). The single-ticker mode prefers more.
