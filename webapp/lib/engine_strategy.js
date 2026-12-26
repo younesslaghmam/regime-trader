@@ -2,7 +2,7 @@
 // Live IEX data is NOT identical to the frozen Yahoo backtest.
 const UNIVERSE='AAPL MSFT NVDA AMZN GOOGL META TSLA ORCL CSCO INTC IBM ADBE CRM AMD QCOM TXN HPQ T VZ JPM BAC WFC C GS MS V MA AXP JNJ UNH PFE MRK ABBV ABT TMO LLY CVS BMY PG KO PEP WMT COST MCD NKE SBUX TGT HD LOW DIS GE CAT BA HON UPS MMM XOM CVX SLB GM F KHC MO'.split(' ');
 const mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
-const std=a=>a.length<2?NaN:Math.sqrt(a.reduce((s,x)=>s+(x-mean(a))**2,0)/(a.length-1));
+const std=a=>{if(a.length<2)return NaN;const m=mean(a);return Math.sqrt(a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1));};
 const returns=a=>a.slice(1).map((v,i)=>v/a[i]-1);
 const valid=a=>Array.isArray(a)&&a.length===253&&a.every(x=>Number.isFinite(x)&&x>0);
 const trend=a=>a.at(-1)>mean(a.slice(-200));
@@ -43,7 +43,7 @@ function target(data){
  const weight=Math.min(.1,gross/momentum.length);
  return {regime:r,weights:Object.fromEntries(momentum.map(s=>[s,weight])),eligible:eligible.length};
 }
-function nyDate(date){return new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);}
+function nyDate(date){const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;}
 function dateShift(date,days){const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
 async function completedHistory(broker,now){
  const today=nyDate(now),start=dateShift(today,-440),end=dateShift(today,-1);
