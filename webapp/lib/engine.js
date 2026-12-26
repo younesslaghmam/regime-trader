@@ -133,6 +133,10 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
   if(!clock.is_open){status(state,'market_closed','No submissions outside regular market hours');await save();return;}
   const remaining=new Date(clock.next_close).getTime()-now.getTime();
   if(!Number.isFinite(remaining)||remaining<20*60000){status(state,'near_close','No new orders in final 20 minutes');await save();return;}
+  if(state.plan&&!state.plan.complete&&state.plan.symbols.every(s=>state.plan.done.includes(s))){
+   state.plan.complete=true;state.lastRebalance=state.plan.signalDate;
+   status(state,'aligned','Plan completed and holdings reconciled');await save();return;
+  }
   if(state.plan&&!state.plan.complete&&state.plan.tradeDate!==nyDate(now)){
    latch(state,'Incomplete plan expired at end of its trading session');await save();return;
   }
@@ -147,18 +151,21 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
    const sym=remainingNames.sort((a,b)=>((plan.weights[a]||0)*eq-(pos[a]?.value||0))-((plan.weights[b]||0)*eq-(pos[b]?.value||0))||a.localeCompare(b))[0];
    const [asset,quotes]=await Promise.all([io.get('/v2/assets/'+sym),io.data('/v2/stocks/quotes/latest?'+new URLSearchParams({symbols:sym,feed:'iex'}))]);
    if(!asset||asset.status!=='active'||asset.tradable!==true||asset.fractionable!==true||!quotes.quotes?.[sym])throw Error('Asset/quote unavailable');
-   const gross=Object.values(pos).reduce((s,p)=>s+p.value,0);
-   const order=makeOrder({sym,weight:plan.weights[sym]||0,pos:pos[sym],account,
-      quote:quotes.quotes[sym],accountKey,signalDate:plan.signalDate,now:new Date(),gross});
-   if(!order){plan.done.push(sym);status(state,'aligned','Position below adjustment minimum: '+sym);await save();return;}
-   // Refresh account/clock/open orders immediately before intent creation.
-   const [latest,latestClock,latestOpen]=await Promise.all([io.get('/v2/account'),io.get('/v2/clock'),io.get('/v2/orders?status=open&limit=500')]);
+   // Refresh account, clock, positions and open orders immediately before intent.
+   const [latest,latestClock,latestOpen,latestRawPos]=await Promise.all([io.get('/v2/account'),io.get('/v2/clock'),io.get('/v2/orders?status=open&limit=500'),io.get('/v2/positions')]);
    if(hashAccount(latest.id)!==accountKey||latest.status!=='ACTIVE'||latest.trading_blocked!==false||
-      latestClock.is_open!==true||!Array.isArray(latestOpen)||latestOpen.length||
-      !near(num(latest.equity),num(account.equity))||!near(num(latest.cash),num(account.cash))||
-      !near(num(latest.buying_power),num(account.buying_power))){
+      latestClock.is_open!==true||new Date(latestClock.next_close).getTime()-Date.now()<20*60000||
+      !Array.isArray(latestOpen)||latestOpen.length||!matchesOwned(state,holdings(latestRawPos))||
+      !near(num(latest.cash),num(account.cash))){
     status(state,'deferred','Account changed during planning; re-evaluate next run');await save();return;
    }
+   riskCheck(state,latest,new Date());await save();
+   if(state.halted)return;
+   const freshPos=holdings(latestRawPos);
+   const gross=Object.values(freshPos).reduce((s,p)=>s+p.value,0);
+   const order=makeOrder({sym,weight:plan.weights[sym]||0,pos:freshPos[sym],account:latest,
+      quote:quotes.quotes[sym],accountKey,signalDate:plan.signalDate,now:new Date(),gross});
+   if(!order){plan.done.push(sym);status(state,'aligned','Position below adjustment minimum: '+sym);await save();return;}
    if(state.orders.some(o=>o.id===order.client_order_id)){latch(state,'Duplicate intent prevented');await save();return;}
    const intent={id:order.client_order_id,symbol:sym,side:order.side,qty:order.qty,limitPrice:order.limit_price,
      phase:'submitting',filledQty:0,createdAt:new Date().toISOString()};
