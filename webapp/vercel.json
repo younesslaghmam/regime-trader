@@ -1,0 +1,22 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/dashboard"
+    }
+  ],
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 60
+    }
+  },
+  "schedules": {
+    "paper-hourly": {
+      "path": "/api/monitor",
+      "schedule": "0 * * * *",
+      "requestMethod": "GET"
+    }
+  }
+}
