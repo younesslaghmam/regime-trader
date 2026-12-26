@@ -1,0 +1,139 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {UNIVERSE,regime,target,nyDate}=require('../lib/engine_strategy');
+const {transport,hashAccount,clientId}=require('../lib/engine_transport');
+const {empty,riskCheck,matchesOwned,applyOrder,makeOrder,runEngine}=require('../lib/engine');
+const {enginePanel}=require('../lib/engine_panel');
+const account={id:'synthetic-paper',status:'ACTIVE',trading_blocked:false,equity:'500',cash:'500',buying_power:'500'};
+const key=hashAccount(account.id);
+const creds={ALPACA_API_KEY:'fake',ALPACA_SECRET_KEY:'fake',SUPABASE_URL:'https://example.supabase.co',SUPABASE_SERVICE_KEY:'sb_secret_fake'};
+const env={...creds,ENGINE_MODE:'paper',ENGINE_ACCOUNT_KEY:key,ENGINE_PAPER_ACK:'I_ACCEPT_PAPER_ONLY'};
+function series(drift=.001){return Array.from({length:253},(_,i)=>100*Math.exp(i*drift+.005*Math.sin(i)));}
+function history(){return {prices:{SPY:series(),...Object.fromEntries(UNIVERSE.map((s,i)=>[s,series(.001+i*.00001)]))},
+ sessions:Array.from({length:253},(_,i)=>'2026-01-'+i),signalDate:'2026-12-24'};}
+function plan(now){return {signalDate:'2026-12-24',tradeDate:nyDate(now),regime:'bull',eligible:63,
+ weights:{AAPL:.08},symbols:['AAPL'],done:[],complete:false};}
+function fake(initial={},options={}){
+ let state=structuredClone(initial),posts=0,saves=[];
+ const now=new Date();
+ const base=async path=>{
+   if(path==='/v2/account')return {...account};
+   if(path==='/v2/clock')return {is_open:true,next_close:new Date(Date.now()+3600000).toISOString()};
+   if(path==='/v2/positions'||path.startsWith('/v2/orders?'))return [];
+   if(path.startsWith('/v2/assets/'))return {status:'active',tradable:true,fractionable:true};
+   if(path.startsWith('/v2/orders:'))return options.remote??null;
+   throw Error('Unexpected '+path);
+ };
+ const io={
+  get:options.get||base,
+  data:async()=>({quotes:{AAPL:{bp:99.99,ap:100,t:new Date().toISOString()}}}),
+  rpc:async(name,args)=>{
+   if(name==='engine_claim')return options.busy?null:{state:structuredClone(state),armed:options.armed!==false};
+   if(name==='engine_save'){state=structuredClone(args.p_state);saves.push(state);return true;}
+   if(name==='engine_release')return true;
+   throw Error('bad RPC');
+  },
+  submit:async order=>{
+   posts++;
+   assert.equal(state.orders.at(-1).phase,'submitting','intent must be saved before POST');
+   assert.equal(state.orders.at(-1).id,order.client_order_id);
+   if(options.fail)throw Error('timeout after POST');
+   return {id:'broker1',client_order_id:order.client_order_id,symbol:order.symbol,side:order.side,
+     qty:order.qty,filled_qty:'0',filled_avg_price:null,status:'accepted'};
+  }
+ };
+ return {io,now,get state(){return state;},get posts(){return posts;},saves};
+}
+test('trend rules and bounded V2.2-derived allocation',()=>{
+ assert.equal(regime(series()),'bull');
+ assert.equal(regime(series(-.001)),'bear');
+ const a=series();a[252]*=.8;assert.equal(regime(a),'crash');
+ const t=target(history().prices);
+ assert.equal(t.regime,'bull');assert.equal(Object.keys(t.weights).length,10);
+ assert.ok(Object.values(t.weights).every(w=>w>0&&w<=.1));
+ assert.ok(Object.values(t.weights).reduce((a,b)=>a+b,0)<=.800000001);
+});
+test('missing anchor or insufficient universe rejected',()=>{
+ assert.throws(()=>target({SPY:series()}));
+ assert.throws(()=>target({SPY:[1,2]}));
+});
+test('persistent drawdown halt survives equity recovery',()=>{
+ const s=empty(),now=new Date('2026-12-28T15:00:00Z');
+ riskCheck(s,account,now);
+ riskCheck(s,{...account,equity:'445'},new Date('2026-12-29T15:00:00Z'));
+ assert.equal(s.halted,true);
+ riskCheck(s,account,new Date('2026-12-30T15:00:00Z'));
+ assert.equal(s.halted,true);
+});
+test('client ID deterministic and account scoped',()=>{
+ assert.equal(clientId(key,'2026-12-24','AAPL','buy'),clientId(key,'2026-12-24','AAPL','buy'));
+ assert.notEqual(clientId(key,'2026-12-24','AAPL','buy'),clientId(key,'2026-12-24','AAPL','sell'));
+ assert.match(clientId(key,'2026-12-24','AAPL','buy'),/^rt-[a-f0-9]{32}$/);
+});
+test('limit order uses fresh quote and enforces cash buffer',()=>{
+ const now=new Date();
+ const args={sym:'AAPL',weight:.08,account,quote:{bp:99.99,ap:100,t:now.toISOString()},accountKey:key,signalDate:'2026-12-24',now,gross:0};
+ const o=makeOrder(args);
+ assert.equal(o.type,'limit');assert.equal(o.extended_hours,false);
+ assert.ok(Number(o.qty)*Number(o.limit_price)<=40);
+ assert.throws(()=>makeOrder({...args,account:{...account,cash:'10'}}));
+ assert.throws(()=>makeOrder({...args,quote:{...args.quote,t:'2020-01-01T00:00:00Z'}}));
+});
+test('cumulative partial fill is not double counted; terminal incomplete latches',()=>{
+ const s=empty(),intent={id:'test',symbol:'AAPL',side:'buy',qty:'1',phase:'submitting',filledQty:0};
+ s.orders=[intent];
+ const r={id:'b',client_order_id:'test',symbol:'AAPL',side:'buy',qty:'1',filled_qty:'.4',status:'partially_filled'};
+ applyOrder(s,intent,r);applyOrder(s,intent,r);
+ assert.equal(matchesOwned(s,{AAPL:{qty:.4}}),true);
+ assert.equal(matchesOwned(s,{AAPL:{qty:.8}}),false);
+ applyOrder(s,intent,{...r,status:'canceled'});
+ assert.equal(s.halted,true);
+});
+test('shadow computes target and never submits',async()=>{
+ const f=fake();
+ const result=await runEngine({io:f.io,env:creds,now:f.now,history:async()=>history()});
+ assert.equal(result.ok,true);assert.equal(f.state.status,'shadow_ready');
+ assert.equal(f.posts,0);assert.equal(f.state.orders.length,0);
+ assert.equal(f.state.plan.regime,'bull');
+});
+test('busy lease skips all broker writes',async()=>{
+ const f=fake({}, {busy:true});
+ assert.equal((await runEngine({io:f.io,env,now:f.now})).skipped,'lease held');
+ assert.equal(f.posts,0);
+});
+test('unarmed paper account cannot submit',async()=>{
+ const f=fake({}, {armed:false});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.state.status,'disarmed');assert.equal(f.posts,0);
+});
+test('persist intent before POST and reconcile without a duplicate',async()=>{
+ const now=new Date(),s={...empty(),started:now.toISOString(),plan:plan(now)};
+ const f=fake(s);
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.posts,1);assert.equal(f.state.orders[0].phase,'accepted');
+ const i=f.state.orders[0];
+ const g=fake(f.state,{remote:{id:'broker1',client_order_id:i.id,symbol:i.symbol,side:i.side,qty:i.qty,filled_qty:i.qty,filled_avg_price:'100',status:'filled'}});
+ await runEngine({io:g.io,env,now:g.now});
+ assert.equal(g.posts,0);assert.equal(g.state.orders[0].phase,'filled');
+});
+test('ambiguous submission never auto-retries',async()=>{
+ const now=new Date(),s={...empty(),started:now.toISOString(),plan:plan(now)};
+ const f=fake(s,{fail:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.posts,1);assert.equal(f.state.halted,true);
+ assert.equal(f.state.orders[0].phase,'submitting');
+ const g=fake(f.state);
+ await runEngine({io:g.io,env,now:g.now});
+ assert.equal(g.posts,0);assert.equal(g.state.halted,true);
+});
+test('transport refuses real endpoint and disarmed submission',()=>{
+ assert.throws(()=>transport({...creds,ALPACA_BASE_URL:'https://api.alpaca.markets'}));
+ const io=transport(creds,async()=>{throw Error('no network expected');});
+ assert.throws(()=>io.submit({}, {armed:true,account:key}),/not armed/);
+ assert.throws(()=>io.get('/v2/orders/anything'),/not permitted/);
+});
+test('dashboard panel escapes broker content and labels stop limits',()=>{
+ const html=enginePanel([{mode:'shadow',armed:false,state:{status:'<script>',orders:[],risk:{},plan:{weights:{}}}}]);
+ assert.ok(html.includes('&lt;script&gt;'));assert.ok(!html.includes('<script>'));
+ assert.ok(html.includes('does not liquidate'));
+});
