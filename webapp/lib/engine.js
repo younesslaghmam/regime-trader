@@ -1,6 +1,7 @@
 // Durable shadow/paper engine. One intent per invocation, never retry a POST.
 // Stops latch, prohibit new orders, and require human review (no auto liquidation).
 const crypto=require('node:crypto');
+const {notifyState}=require('./engine_alerts');
 const {hashAccount,clientId}=require('./engine_transport');
 const {target,completedHistory,nyDate,dateShift,UNIVERSE}=require('./engine_strategy');
 
@@ -9,7 +10,7 @@ const LIVE=new Set(['new','accepted','pending_new','accepted_for_bidding','parti
 const num=v=>{if(v===null||v===''||!Number.isFinite(Number(v)))throw Error('Invalid numeric account data');return Number(v);};
 const near=(a,b)=>Math.abs(a-b)<=1e-7;
 const empty=()=>({version:1,orders:[],lastRebalance:null,plan:null,risk:null,status:'starting'});
-function latch(state,reason){state.halted=true;state.reason=reason;state.status='halted';}
+function latch(state,reason){if(!state.halted){state.haltedAt=new Date().toISOString();state.reason=reason;}state.halted=true;state.status='halted';}
 function status(state,s,reason){if(!state.halted){state.status=s;state.reason=reason;}}
 function weekOf(day){const d=new Date(day+'T12:00:00Z');return dateShift(day,-((d.getUTCDay()+6)%7));}
 function riskCheck(state,account,now){
@@ -93,7 +94,7 @@ function makeOrder({sym,weight,pos,account,quote,accountKey,signalDate,now,gross
 }
 function orderSummary(rows){
  if(!Array.isArray(rows))throw Error('Invalid order history response');
- return rows.map(o=>({symbol:String(o.symbol),side:String(o.side),status:String(o.status),
+ return rows.map(o=>({id:o.id?String(o.id):null,symbol:String(o.symbol),side:String(o.side),status:String(o.status),
    qty:String(o.qty??''),filledQty:String(o.filled_qty??''),submittedAt:o.submitted_at??null,
    filledAvgPrice:o.filled_avg_price??null}));
 }
@@ -108,7 +109,7 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
  if(mode==='shadow'){
   state.observedOrders=orderSummary(await io.get('/v2/orders?status=all&limit=50&direction=desc'));
   if(state.halted){await save();return;}
-  if(state.checkedDay===nyDate(now)&&state.plan){status(state,'shadow_ready','Existing shadow target; no broker writes');await save();return;}
+  if(state.checkedDay===nyDate(now)&&state.plan&&state.status!=='data_error'){status(state,'shadow_ready','Existing shadow target; no broker writes');await save();return;}
  }else{
   // Resolve prior durable intent even while halted or disarmed.
   const intent=unresolved(state);
@@ -184,9 +185,9 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
  }
  const h=await history(io,now);
  const since=state.lastRebalance?h.sessions.filter(d=>d>state.lastRebalance).length:Infinity;
- state.checkedDay=nyDate(now);
- if(since<21){status(state,mode==='shadow'?'shadow_ready':'idle','Next 21-session rebalance not due');await save();return;}
+ if(since<21){state.checkedDay=nyDate(now);status(state,mode==='shadow'?'shadow_ready':'idle','Next 21-session rebalance not due');await save();return;}
  const t=target(h.prices);validateWeights(t.weights);
+ state.checkedDay=nyDate(now);
  state.plan={signalDate:h.signalDate,tradeDate:nyDate(now),regime:t.regime,eligible:t.eligible,
    weights:t.weights,createdAt:now.toISOString(),feed:'iex',complete:mode==='shadow',
    symbols:[...new Set([...Object.keys(t.weights),...(mode==='paper'?rawPos.map(p=>p.symbol):[])])],done:[]};
@@ -195,7 +196,7 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
    mode==='shadow'?'Calculated target only; orders disabled':'Plan saved; execution begins on later tick');
  await save();
 }
-async function runEngine({io,env=process.env,now=new Date(),history}){
+async function runEngine({io,env=process.env,now=new Date(),history,send}){
  const mode=env.ENGINE_MODE||'shadow';
  if(!['shadow','paper'].includes(mode))throw Error('Invalid engine mode');
  const account=await io.get('/v2/account');
@@ -208,15 +209,19 @@ async function runEngine({io,env=process.env,now=new Date(),history}){
  const save=async()=>{
   if(await io.rpc('engine_save',{...args,p_state:state})!==true)throw Error('Engine lease lost');
  };
+ const alert=async()=>{try{await notifyState({state,mode,save,send});}catch{console.error('Engine notification state unavailable');}};
+ const wasError=state.status==='data_error';
  try{
   if(state.version!==1||!Array.isArray(state.orders))throw Error('Invalid persisted state');
   await tick({io,state,account,accountKey,armed:claim.armed,mode,env,save,now,history});
+  if(wasError&&state.status!=='data_error'&&!state.halted){state.recoveredAt=now.toISOString();delete state.errorSince;await save();}
+  await alert();
   return {ok:true,mode,status:state.status};
  }catch{
   // Any failed prerequisite blocks the next order; never erase an intent.
-  if(mode==='shadow'&&!state.halted){status(state,'data_error','Shadow prerequisite failed; retry on next scheduled tick');}
+  if(mode==='shadow'&&!state.halted){state.errorSince??=now.toISOString();status(state,'data_error','Shadow prerequisite failed; retry on next scheduled tick');}
   else latch(state,'Engine prerequisite or reconciliation failed; inspect before reset');
-  try{await save();}catch{}
+  try{await save();await alert();}catch{}
   return {ok:false,mode,status:state.status};
  }finally{try{await io.rpc('engine_release',args);}catch{}}
 }
