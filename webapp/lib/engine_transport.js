@@ -21,7 +21,7 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
    signal:AbortSignal.timeout(Math.min(8000,remaining-500))});
   if(allow404&&r.status===404)return null;
   if(!r.ok)throw Error('Provider HTTP '+r.status);
-  return await r.json();
+  return r.status===204?null:await r.json();
  }
  const get=path=>{
   if(!safeGet(path))throw Error('Broker path not permitted');
@@ -44,12 +44,20 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
   return req(PAPER+'/v2/orders',{method:'POST',headers:{...brokerHeaders,'Content-Type':'application/json'},
       body:JSON.stringify(order)});
  }
+ function cancel(brokerId,gate){
+  if(env.ENGINE_MODE!=='paper'||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||
+      gate?.authorized!==true||gate.account!==env.ENGINE_ACCOUNT_KEY||
+      !/^[a-f0-9]{64}$/.test(gate.account||'')||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(brokerId))
+      throw Error('Paper cancellation not authorized');
+  return req(PAPER+'/v2/orders/'+brokerId,{method:'DELETE',headers:brokerHeaders});
+ }
  const db=env.SUPABASE_URL,key=env.SUPABASE_SERVICE_KEY;
  if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(db||'')||
     !(key?.startsWith('sb_secret_')||key?.startsWith('eyJ')))throw Error('Database config invalid');
  const dbHeaders={apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'};
  const rpc=(name,body)=>{
-  if(!['engine_claim','engine_save','engine_release'].includes(name))throw Error('RPC not allowed');
+  if(!['engine_claim','engine_save','engine_release','engine_can_submit','engine_can_cancel'].includes(name))throw Error('RPC not allowed');
   return req(db+'/rest/v1/rpc/'+name,{method:'POST',headers:dbHeaders,body:JSON.stringify(body)});
  };
  const state=async account=>{
@@ -57,7 +65,12 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
   return req(db+'/rest/v1/paper_engine_state?'+new URLSearchParams({account_key:'eq.'+account,
     select:'mode,state,armed,updated_at'}),{method:'GET',headers:dbHeaders});
  };
- return {get,data,submit,rpc,state};
+ const control=async()=>{
+  const rows=await req(db+'/rest/v1/paper_engine_control?id=eq.1&select=stopped,reason,updated_at',{method:'GET',headers:dbHeaders});
+  if(!Array.isArray(rows)||rows.length!==1||typeof rows[0].stopped!=='boolean')throw Error('Emergency control unavailable');
+  return rows[0];
+ };
+ return {get,data,submit,cancel,rpc,state,control};
 }
 const hashAccount=id=>crypto.createHash('sha256').update(String(id)).digest('hex');
 const clientId=(account,signal,symbol,side)=>'rt-'+crypto.createHash('sha256')
