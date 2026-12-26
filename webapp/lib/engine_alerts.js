@@ -5,7 +5,7 @@ const hash=s=>crypto.createHash('sha256').update(String(s)).digest('hex');
 function candidates(state,mode){
  const events=[];
  const add=(key,text)=>events.push({key:hash(mode+'|'+key),text});
- if(state.halted)add('halt|'+(state.haltedAt||'legacy'),'⚠️ Engine halted: '+state.reason+'\nNew submissions blocked; existing orders and holdings are NOT automatically canceled or liquidated.');
+ if(state.halted)add('halt|'+(state.haltedAt||'legacy'),'⚠️ Engine halted: '+state.reason+'\nNew submissions blocked. External orders are NOT automatically canceled; existing holdings are NOT liquidated. Review verified engine-owned cancellation status in Alpaca.');
  else if(state.status==='data_error')add('error|'+(state.errorSince||state.lastTick),'⚠️ Shadow engine data error. No orders submitted. Check dashboard.');
  else if(state.recoveredAt)add('recovery|'+state.recoveredAt,'✅ Shadow engine recovered from a data error.');
  if(state.plan&&!state.halted&&state.status!=='data_error'){
