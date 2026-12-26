@@ -5,8 +5,8 @@ const {notifyState}=require('./engine_alerts');
 const {hashAccount,clientId}=require('./engine_transport');
 const {target,completedHistory,nyDate,dateShift,UNIVERSE}=require('./engine_strategy');
 
-const TERMINAL=new Set(['filled','canceled','expired','rejected','replaced','done_for_day','stopped','suspended','calculated']);
-const LIVE=new Set(['new','accepted','pending_new','accepted_for_bidding','partially_filled','pending_cancel','pending_replace']);
+const TERMINAL=new Set(['filled','canceled','expired','rejected','replaced','not_submitted']);
+const LIVE=new Set(['new','accepted','pending_new','accepted_for_bidding','partially_filled','pending_cancel','pending_replace','done_for_day','stopped','suspended','calculated']);
 const num=v=>{if(v===null||v===''||!Number.isFinite(Number(v)))throw Error('Invalid numeric account data');return Number(v);};
 const near=(a,b)=>Math.abs(a-b)<=1e-7;
 const empty=()=>({version:1,orders:[],lastRebalance:null,plan:null,risk:null,status:'starting'});
@@ -67,6 +67,21 @@ function applyOrder(state,intent,remote){
     (intent.phase!=='filled'||!near(fill,num(intent.qty))))latch(state,'Order ended without full fill; reconcile manually');
 }
 function unresolved(state){return state.orders.find(o=>!TERMINAL.has(o.phase));}
+const CANCELABLE=new Set(['new','accepted','pending_new','accepted_for_bidding','partially_filled','done_for_day','stopped','suspended']);
+async function cancelOwned({io,state,intent,accountKey,env,save,owner}){
+ if(!state.halted||!CANCELABLE.has(intent.phase)||intent.cancelRequestedAt||
+    env.ENGINE_MODE!=='paper'||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey)return;
+ intent.cancelRequestedAt=new Date().toISOString();
+ intent.cancelOutcome='authorization_pending';
+ await save();
+ const authorized=await io.rpc('engine_can_cancel',{p_account:accountKey,p_owner:owner,p_intent:intent.id,p_broker:intent.brokerId});
+ if(authorized!==true){intent.cancelOutcome='authorization_denied';await save();return;}
+ try{
+  await io.cancel(intent.brokerId,{authorized:true,account:accountKey});
+  intent.cancelOutcome='requested_not_confirmed';
+ }catch{intent.cancelOutcome='uncertain_verify_broker';}
+ await save();
+}
 function validateWeights(w){
  if(Object.keys(w).some(s=>!UNIVERSE.includes(s))||
     Object.values(w).some(v=>!Number.isFinite(v)||v<0||v>.100000001)||
@@ -98,7 +113,7 @@ function orderSummary(rows){
    qty:String(o.qty??''),filledQty:String(o.filled_qty??''),submittedAt:o.submitted_at??null,
    filledAvgPrice:o.filled_avg_price??null}));
 }
-async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Date(),history=completedHistory}){
+async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=new Date(),history=completedHistory}){
  state.lastTick=now.toISOString();
  riskCheck(state,account,now);
  // Persist the breaker before any possible broker mutation.
@@ -111,18 +126,26 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
   if(state.halted){await save();return;}
   if(state.checkedDay===nyDate(now)&&state.plan&&state.status!=='data_error'){status(state,'shadow_ready','Existing shadow target; no broker writes');await save();return;}
  }else{
+  // Independent durable stop is read before reconciliation or any new intent.
+  const control=await io.control();
+  state.emergencyStopped=control.stopped;
+  if(control.stopped)latch(state,'Emergency stop active; review broker orders');
+  await save();
   // Resolve prior durable intent even while halted or disarmed.
   const intent=unresolved(state);
   if(intent){
    const remote=await io.get('/v2/orders:by_client_order_id?client_order_id='+intent.id);
    if(!remote){latch(state,'Order submission unresolved; never auto-retry');await save();return;}
    applyOrder(state,intent,remote);
-   status(state,'reconciling','Observed '+remote.status+'; no second order this run');await save();return;
+   status(state,'reconciling','Observed '+remote.status+'; no second order this run');await save();
+   await cancelOwned({io,state,intent,accountKey,env,save,owner});
+   return;
   }
   if(state.halted){await save();return;}
   if(armed!==true||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey){
    status(state,'disarmed','Paper execution requires explicit account-bound arming');await save();return;
   }
+  if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:null})!==true){latch(state,'Database submission gate closed');await save();return;}
   let pos;
   try{pos=holdings(rawPos);}catch{latch(state,'Unexpected positions; dedicated empty account required at start');await save();return;}
   if(open.length||!matchesOwned(state,pos)){latch(state,'External order or holding mismatch; single writer required');await save();return;}
@@ -175,6 +198,10 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,now=new Dat
    // Durable write before POST. If invocation crashes now, the next run
    // looks up this client ID and never submits the ambiguous intent again.
    status(state,'submitting','Durable paper limit intent: '+sym);await save();
+   // Re-check the current stop, arming flag, lease and exact intent after persisting.
+   if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:intent.id})!==true){
+    intent.phase='not_submitted';latch(state,'Emergency submission gate closed before POST');await save();return;
+   }
    try{
     const remote=await io.submit(order,{armed,account:accountKey});
     applyOrder(state,intent,remote);status(state,'reconciling','Paper order submitted; verify cumulative fills');
@@ -213,7 +240,7 @@ async function runEngine({io,env=process.env,now=new Date(),history,send}){
  const wasError=state.status==='data_error';
  try{
   if(state.version!==1||!Array.isArray(state.orders))throw Error('Invalid persisted state');
-  await tick({io,state,account,accountKey,armed:claim.armed,mode,env,save,now,history});
+  await tick({io,state,account,accountKey,armed:claim.armed,mode,env,save,owner,now,history});
   if(wasError&&state.status!=='data_error'&&!state.halted){state.recoveredAt=now.toISOString();delete state.errorSince;await save();}
   await alert();
   return {ok:true,mode,status:state.status};
@@ -225,4 +252,4 @@ async function runEngine({io,env=process.env,now=new Date(),history,send}){
   return {ok:false,mode,status:state.status};
  }finally{try{await io.rpc('engine_release',args);}catch{}}
 }
-module.exports={empty,riskCheck,owned,matchesOwned,applyOrder,unresolved,makeOrder,validateWeights,tick,runEngine};
+module.exports={empty,riskCheck,owned,matchesOwned,applyOrder,unresolved,makeOrder,validateWeights,tick,runEngine,cancelOwned};
