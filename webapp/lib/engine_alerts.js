@@ -27,7 +27,9 @@ function candidates(state,mode){
 async function notifyState({state,mode,save,send}){
  if(typeof send!=='function')return;
  const log=state.notificationLog??={};
- const events=candidates(state,mode).filter(e=>!Object.hasOwn(log,e.key));
+ const pending=candidates(state,mode).filter(e=>!Object.hasOwn(log,e.key));
+ const events=[];let size=40;
+ for(const e of pending){if(size+e.text.length+2>3900)break;events.push(e);size+=e.text.length+2;}
  if(!events.length)return;
  // Bounded size, fail closed for alerts rather than silently forget dedup keys.
  if(Object.keys(log).length+events.length>3000){
