@@ -17,6 +17,7 @@ function riskCheck(state,account,now){
  if(equity<=0||cash<-.01){latch(state,'Invalid or negative equity/cash');return;}
  const day=nyDate(now),week=weekOf(day);
  const r=state.risk??{peak:equity,day,dayOpen:equity,week,weekOpen:equity};
+ if(![r.peak,r.dayOpen,r.weekOpen].every(x=>Number.isFinite(x)&&x>0)){latch(state,'Invalid persisted risk marks');return;}
  if(day!==r.day){r.day=day;r.dayOpen=equity;}
  if(week!==r.week){r.week=week;r.weekOpen=equity;}
  r.peak=Math.max(r.peak,equity);r.equity=equity;r.drawdown=equity/r.peak-1;
@@ -213,9 +214,10 @@ async function runEngine({io,env=process.env,now=new Date(),history}){
   return {ok:true,mode,status:state.status};
  }catch{
   // Any failed prerequisite blocks the next order; never erase an intent.
-  latch(state,'Engine prerequisite or reconciliation failed; inspect before reset');
+  if(mode==='shadow'&&!state.halted){status(state,'data_error','Shadow prerequisite failed; retry on next scheduled tick');}
+  else latch(state,'Engine prerequisite or reconciliation failed; inspect before reset');
   try{await save();}catch{}
-  return {ok:false,mode,status:'halted'};
+  return {ok:false,mode,status:state.status};
  }finally{try{await io.rpc('engine_release',args);}catch{}}
 }
 module.exports={empty,riskCheck,owned,matchesOwned,applyOrder,unresolved,makeOrder,validateWeights,tick,runEngine};
