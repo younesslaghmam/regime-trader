@@ -1,0 +1,34 @@
+// All dynamic strings escaped. Dashboard remains read-only.
+const esc=s=>String(s??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct=n=>Number.isFinite(n)?(n*100).toFixed(2)+'%':'—';
+const money=n=>Number.isFinite(n)?'$'+n.toFixed(2):'—';
+function enginePanel(rows,unavailable=false){
+ if(unavailable)return '<section><h2>Engine status</h2><p class="warn">Engine state unavailable. Run migration and verify schedule.</p></section>';
+ if(!Array.isArray(rows)||!rows.length)return '<section><h2>Engine status</h2><p class="muted">No engine observations yet. Shadow mode is the default.</p></section>';
+ const mode=process.env.ENGINE_MODE||'shadow';
+ const row=rows.find(x=>x.mode===mode);
+ if(!row)return '<section><h2>Engine status</h2><p class="muted">No state for current engine mode yet.</p></section>';
+ const s=row.state||{},p=s.plan,r=s.risk||{};
+ const age=Date.now()-new Date(s.lastTick).getTime();
+ const freshness=Number.isFinite(age)&&age>=0&&age<45*60000?'Recent observation':'Older or unavailable observation';
+ const weights=Object.entries(p?.weights||{}).sort((a,b)=>b[1]-a[1]);
+ const targets=weights.map(([symbol,w])=>'<tr><td>'+esc(symbol)+'</td><td>'+pct(w)+'</td><td>'+money(w*r.equity)+'</td></tr>').join('');
+ const ledger=(Array.isArray(s.orders)?s.orders:[]).slice(-20).reverse().map(o=>'<tr><td>'+esc(o.symbol)+'</td><td>'+esc(o.side)+'</td><td>'+esc(o.phase)+'</td><td>'+esc(o.filledQty)+' / '+esc(o.qty)+'</td></tr>').join('');
+ const observed=(Array.isArray(s.observedOrders)?s.observedOrders:[]).slice(0,20).map(o=>'<tr><td>'+esc(o.symbol)+'</td><td>'+esc(o.side)+'</td><td>'+esc(o.status)+'</td><td>'+esc(o.filledQty)+' / '+esc(o.qty)+'</td></tr>').join('');
+ return '<section><div class="top"><h2>Strategy engine</h2><span class="pill">'+esc(mode.toUpperCase())+'</span></div>'+
+ '<div class="grid"><div class="tile"><small>Engine state</small><strong class="'+(s.halted?'warn':'')+'">'+esc(s.status)+'</strong></div>'+
+ '<div class="tile"><small>Regime at signal</small><strong>'+esc(p?.regime)+'</strong></div>'+
+ '<div class="tile"><small>Target gross</small><strong>'+pct(weights.reduce((a,b)=>a+b[1],0))+'</strong></div>'+
+ '<div class="tile"><small>Observed drawdown</small><strong>'+pct(r.drawdown)+'</strong></div>'+
+ '<div class="tile"><small>Observed daily change</small><strong>'+pct(r.daily)+'</strong></div>'+
+ '<div class="tile"><small>Paper arming flag</small><strong>'+ (row.armed===true?'Armed':'Disarmed')+'</strong></div></div>'+
+ '<p>'+esc(s.reason)+'</p><p class="muted">'+esc(freshness)+' · '+esc(s.lastTick)+'</p>'+
+ '<h2>Latest target · '+esc(p?.signalDate)+'</h2>'+
+ (targets?'<div class="table"><table><thead><tr><th>Symbol</th><th>Target weight</th><th>Estimated value</th></tr></thead><tbody>'+targets+'</tbody></table></div>':'<p class="muted">No invested target available.</p>')+
+ '<h2 style="margin-top:20px">Persistent engine order ledger</h2>'+
+ (ledger?'<div class="table"><table><thead><tr><th>Symbol</th><th>Side</th><th>Broker state</th><th>Filled / qty</th></tr></thead><tbody>'+ledger+'</tbody></table></div>':'<p class="muted">No engine order intents.</p>')+
+ '<h2 style="margin-top:20px">Recent observed paper orders (shadow mode)</h2>'+
+ (observed?'<div class="table"><table><thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th>Filled / qty</th></tr></thead><tbody>'+observed+'</tbody></table></div>':'<p class="muted">No observed orders.</p>')+
+ '<p class="muted">Target only, not a fill or a recommendation. Scheduled loss checks are not continuous and a latched halt blocks new orders; it does not liquidate or cancel existing orders. No live trading.</p></section>';
+}
+module.exports={enginePanel};
