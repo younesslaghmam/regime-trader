@@ -14,7 +14,7 @@ function history(){return {prices:{SPY:series(),...Object.fromEntries(UNIVERSE.m
 function plan(now){return {signalDate:'2026-12-24',tradeDate:nyDate(now),regime:'bull',eligible:63,
  weights:{AAPL:.08},symbols:['AAPL'],done:[],complete:false};}
 function fake(initial={},options={}){
- let state=structuredClone(initial),posts=0,saves=[];
+ let state=structuredClone(initial),posts=0,cancels=0,saves=[];
  const now=new Date();
  const base=async path=>{
    if(path==='/v2/account')return {...account};
@@ -26,11 +26,15 @@ function fake(initial={},options={}){
  };
  const io={
   get:options.get||base,
+  control:async()=>({stopped:options.stopped===true}),
+  cancel:async()=>{cancels++;if(options.cancelFail)throw Error('uncertain');},
   data:async()=>({quotes:{AAPL:{bp:99.99,ap:100,t:new Date().toISOString()}}}),
   rpc:async(name,args)=>{
    if(name==='engine_claim')return options.busy?null:{state:structuredClone(state),armed:options.armed!==false};
    if(name==='engine_save'){state=structuredClone(args.p_state);saves.push(state);return true;}
    if(name==='engine_release')return true;
+   if(name==='engine_can_submit')return !options.denied&&!(options.stopAfterIntent&&args.p_intent);
+   if(name==='engine_can_cancel')return !options.cancelDenied;
    throw Error('bad RPC');
   },
   submit:async order=>{
@@ -42,7 +46,7 @@ function fake(initial={},options={}){
      qty:order.qty,filled_qty:'0',filled_avg_price:null,status:'accepted'};
   }
  };
- return {io,now,get state(){return state;},get posts(){return posts;},saves};
+ return {io,now,get state(){return state;},get posts(){return posts;},get cancels(){return cancels;},saves};
 }
 test('trend rules and bounded V2.2-derived allocation',()=>{
  assert.equal(regime(series()),'bull');
@@ -136,4 +140,60 @@ test('dashboard panel escapes broker content and labels stop limits',()=>{
  const html=enginePanel([{mode:'shadow',armed:false,state:{status:'<script>',orders:[],risk:{},plan:{weights:{}}}}]);
  assert.ok(html.includes('&lt;script&gt;'));assert.ok(!html.includes('<script>'));
  assert.ok(html.includes('does not liquidate'));
+});
+
+test('independent emergency stop blocks new paper intents',async()=>{
+ const now=new Date(),f=fake({...empty(),started:now.toISOString(),plan:plan(now)},{stopped:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.posts,0);assert.equal(f.state.halted,true);
+ assert.match(f.state.reason,/Emergency stop/);
+ assert.equal(f.state.orders.length,0);
+});
+test('stop raised after durable intent prevents POST',async()=>{
+ const now=new Date(),f=fake({...empty(),started:now.toISOString(),plan:plan(now)},{stopAfterIntent:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.posts,0);assert.equal(f.state.halted,true);
+ assert.equal(f.state.orders[0].phase,'not_submitted');
+});
+function pendingFixture(){
+ const id=clientId(key,'2026-12-24','AAPL','buy');
+ const brokerId='12345678-1234-1234-1234-123456789abc';
+ const order={id,symbol:'AAPL',side:'buy',qty:'1',phase:'accepted',filledQty:0,brokerId};
+ return {state:{...empty(),orders:[order]},remote:{id:brokerId,client_order_id:id,symbol:'AAPL',side:'buy',qty:'1',filled_qty:'.2',status:'partially_filled'}};
+}
+test('emergency stop reconciles and requests cancellation of its verified open intent once',async()=>{
+ const {state,remote}=pendingFixture(),f=fake(state,{remote,stopped:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.cancels,1);assert.equal(f.posts,0);assert.equal(f.state.halted,true);
+ assert.equal(f.state.orders[0].filledQty,.2);
+ assert.equal(f.state.orders[0].cancelOutcome,'requested_not_confirmed');
+ const g=fake(f.state,{remote,stopped:true});
+ await runEngine({io:g.io,env,now:g.now});
+ assert.equal(g.cancels,0);assert.equal(g.posts,0);
+});
+test('uncertain cancellation is not treated as canceled or automatically resent',async()=>{
+ const {state,remote}=pendingFixture(),f=fake(state,{remote,stopped:true,cancelFail:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.cancels,1);assert.equal(f.state.orders[0].phase,'partially_filled');
+ assert.equal(f.state.orders[0].cancelOutcome,'uncertain_verify_broker');
+ const g=fake(f.state,{remote,stopped:true});
+ await runEngine({io:g.io,env,now:g.now});
+ assert.equal(g.cancels,0);
+});
+test('cancellation denied without database authorization',async()=>{
+ const {state,remote}=pendingFixture(),f=fake(state,{remote,stopped:true,cancelDenied:true});
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.cancels,0);assert.equal(f.state.orders[0].cancelOutcome,'authorization_denied');
+});
+test('shadow transport cannot cancel even if passed an authorized flag',()=>{
+ const io=transport(creds,async()=>{throw Error('no network expected');});
+ assert.throws(()=>io.cancel('12345678-1234-1234-1234-123456789abc',{authorized:true,account:key}),/not authorized/);
+});
+test('authorized paper cancellation sends DELETE only to exact paper host and accepts 204',async()=>{
+ const brokerId='12345678-1234-1234-1234-123456789abc';
+ let count=0;
+ const io=transport(env,async(url,o)=>{count++;assert.equal(url,'https://paper-api.alpaca.markets/v2/orders/'+brokerId);assert.equal(o.method,'DELETE');assert.equal(o.redirect,'error');return {ok:true,status:204};});
+ assert.throws(()=>io.cancel(brokerId,{authorized:false,account:key}));
+ await io.cancel(brokerId,{authorized:true,account:key});
+ assert.equal(count,1);
 });
