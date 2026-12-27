@@ -22,6 +22,11 @@
       "path": "/api/engine",
       "schedule": "*/15 13-21 * * 1-5",
       "requestMethod": "GET"
+    },
+    "virtual-research": {
+      "path": "/api/research",
+      "schedule": "0 18-23 * * 1-5",
+      "requestMethod": "GET"
     }
   }
 }
