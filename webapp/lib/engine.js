@@ -65,6 +65,11 @@ function applyOrder(state,intent,remote){
  intent.brokerId=remote.id;intent.filledQty=fill;
  intent.filledAvgPrice=remote.filled_avg_price==null?null:num(remote.filled_avg_price);
  intent.phase=remote.status;intent.updatedAt=new Date().toISOString();
+ if(intent.pilot===true&&fill>0){
+  const avg=intent.filledAvgPrice,limit=num(intent.limitPrice);
+  if(!Number.isFinite(avg)||avg<=0||(intent.side==='buy'&&(avg>limit+1e-8||fill*avg>10+1e-8))||(intent.side==='sell'&&avg<limit-1e-8))
+   latch(state,'Pilot fill price or notional violates approved bounds; review broker');
+ }
  if(TERMINAL.has(intent.phase)&&
     (intent.phase!=='filled'||!near(fill,num(intent.qty))))latch(state,'Order ended without full fill; reconcile manually');
 }
@@ -161,7 +166,19 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=n
   if(state.halted){await save();return;}
   // Scheduled paper ticks reconcile only. New orders require a separate
   // authenticated manual POST, explicit side, arming and pilot acknowledgement.
-  if(pilotAction==='observe'){status(state,'pilot_waiting','Manual pilot approval required; scheduled ticks never submit');await save();return;}
+  if(pilotAction==='observe'){
+   if(state.orders.length){
+    const p=holdings(rawPos);
+    if(open.length||!matchesOwned(state,p)){latch(state,'Pilot holdings or open orders do not reconcile');await save();return;}
+    if(state.orders.every(o=>o.pilot===true&&o.phase==='filled')&&state.orders.length===2&&Object.keys(p).length===0){
+     status(state,'pilot_complete','Round trip reconciled; no further pilot submissions allowed');await save();return;
+    }
+    if(state.orders.length===1&&state.orders[0].pilot===true&&state.orders[0].phase==='filled'){
+     status(state,'pilot_buy_reconciled','Buy reconciled; separate manual sell approval required');await save();return;
+    }
+   }
+   status(state,'pilot_waiting','Manual pilot approval required; scheduled ticks never submit');await save();return;
+  }
   if(armed!==true||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey||env.ENGINE_PILOT_ACK!==PILOT_ACK){
    status(state,'disarmed','Pilot requires explicit account-bound arming and acknowledgement');await save();return;
   }
