@@ -1,4 +1,5 @@
 const {cronAuth,snapshot,persist,reportDue,report,headers}=require('../lib/paper');
+const {recordPerformance}=require('../lib/performance');
 module.exports=async function(req,res){
   headers(res);
   res.setHeader('Content-Type','application/json; charset=utf-8');
@@ -11,7 +12,9 @@ module.exports=async function(req,res){
     // If Telegram fails after the claim, do not automatically duplicate a report.
     let notified=false;
     if(saved.inserted&&reportDue(saved.slot))notified=await report(s);
-    return res.end(JSON.stringify({ok:true,stored:saved.inserted,telegram:notified}));
+    let performance;
+    try{performance=await recordPerformance(s);}catch{performance={stored:false,reason:'benchmark observation failed'};console.error('Benchmark observation failed; check data and migration.');}
+    return res.end(JSON.stringify({ok:true,stored:saved.inserted,telegram:notified,performance}));
   }catch{
     console.error('Paper observation or notification failed; check configuration and provider health.');
     res.statusCode=502;return res.end('{"ok":false}');
