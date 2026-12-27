@@ -2,6 +2,7 @@
 // Never log provider error bodies or URLs carrying credentials.
 const crypto=require('node:crypto');
 const {paperConfig}=require('./paper');
+const {ACK:PILOT_ACK,validPilotOrder}=require('./paper_pilot');
 const PAPER='https://paper-api.alpaca.markets';
 const DATA='https://data.alpaca.markets';
 const exact=new Set(['/v2/account','/v2/clock','/v2/positions']);
@@ -41,6 +42,7 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
       !/^\d+\.\d{2}$/.test(order.limit_price)||Number(order.limit_price)<1||
       order.type!=='limit'||order.time_in_force!=='day'||order.extended_hours!==false)
       throw Error('Invalid bounded fractional order');
+  if(env.ENGINE_PILOT_ACK!==PILOT_ACK||gate.pilot!==true||!validPilotOrder(order,gate.side,{qty:gate.positionQty}))throw Error('Manual pilot bounds or acknowledgement missing');
   return req(PAPER+'/v2/orders',{method:'POST',headers:{...brokerHeaders,'Content-Type':'application/json'},
       body:JSON.stringify(order)});
  }
@@ -57,7 +59,7 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
     !(key?.startsWith('sb_secret_')||key?.startsWith('eyJ')))throw Error('Database config invalid');
  const dbHeaders={apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'};
  const rpc=(name,body)=>{
-  if(!['engine_claim','engine_save','engine_release','engine_can_submit','engine_can_cancel'].includes(name))throw Error('RPC not allowed');
+  if(!['engine_claim','engine_save','engine_release','engine_can_pilot_submit','engine_can_cancel'].includes(name))throw Error('RPC not allowed');
   return req(db+'/rest/v1/rpc/'+name,{method:'POST',headers:dbHeaders,body:JSON.stringify(body)});
  };
  const state=async account=>{
