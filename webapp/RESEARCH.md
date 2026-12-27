@@ -7,7 +7,7 @@ benchmark, engine mode, emergency stop, and paper balances are unchanged.
 
 The reference is 44c3352594066473b2f21192fde11fec4e7a9705 on
 adaptive-strategy-v2; the research protocol is docs/PROSPECTIVE_VALIDATION.md
-on that branch. The configured 62-stock universe and SPY are fixed. The
+on that branch. The configured 63-stock universe and SPY are fixed. The
 five candidates each run with $500, separately at 10 and 25 basis points
 per traded dollar. No leverage or cash interest. Rebalance every 21
 completed sessions from the first session on or after 2026-12-28.
