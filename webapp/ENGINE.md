@@ -1,4 +1,10 @@
-# Autonomous paper engine — gated pilot
+# Cloud shadow engine and manual paper pilot
+
+**Current release:** [PILOT.md](PILOT.md) supersedes the earlier autonomous
+paper plan. Scheduled paper ticks only reconcile; manual one-round-trip
+approval is required for any new paper order. Keep shadow mode and the
+emergency stop active. See [DAILY_RISK.md](DAILY_RISK.md) for daily advisory
+risk and [RESEARCH.md](RESEARCH.md) for the independent experiment.
 
 This branch extends the working Vercel paper dashboard. It does not modify
 the Python V1 execution branch, research branch, or Docker monitor. Default
@@ -19,7 +25,7 @@ target planning and observed order reporting, with no broker mutations.
        cd webapp
        npm test
    
-   Expected: 23 tests (10 existing + 13 new). Synthetic tests do not access
+   Expected: 71 tests in the current pilot release. Synthetic tests do not access
    Alpaca, Supabase or Telegram. Run them before deploying.
 3. In the existing regime-paper-desk Vercel project, add Production variable
    ENGINE_MODE=shadow. Do not add any arming variables. The existing paper
@@ -30,7 +36,7 @@ target planning and observed order reporting, with no broker mutations.
    
        npx vercel@latest deploy --prod
 
-5. Vercel Schedules should show paper-hourly and paper-engine. Run paper-engine
+5. Vercel Schedules should show paper-hourly, paper-engine and virtual-research. Run paper-engine
    manually once. Verify an HTTP 200 response and a shadow row in
    paper_engine_state. If the route returns 502, inspect the dashboard engine
    status (a data_error in shadow can retry). Do not use live credentials,
@@ -46,7 +52,7 @@ Trend-controlled momentum from the V2.2 candidate, implemented in JS.
 Uses 253 complete daily sessions of adjusted Alpaca IEX closes, the fixed
 63-stock universe, SPY regime rules, 12-1 risk-adjusted momentum, top ten
 names, adaptive basket volatility cap 9% annualized, maximum target gross
-80% and maximum name weight 10%. Rebalance every 21 completed sessions.
+80% and maximum name weight 10%. Rebalance every 21 completed sessions in shadow; daily risk can reduce advisory exposure.
 Incomplete individual histories are excluded; fewer than 40 eligible
 stocks or missing SPY bars blocks planning. No forward filling.
 Only dates before the current New York calendar day are included.
@@ -68,8 +74,8 @@ tick; no second order while an intent is unresolved. Terminal incomplete
 orders and positions that differ from the ledger latch the engine.
 The ledger is capped at 1,000 intents; no automatic deletion.
 
-The paper-only execution code exists but must remain disarmed in this
-release. Activation requires distinct environment acknowledgments, exact
+The bounded manual pilot exists but must remain disarmed in this
+release. The old autonomous submission gate is retired by pilot.sql. Activation requires distinct environment acknowledgments, exact
 account hash and a database arming flag. It also requires a dedicated
 initially empty $500 paper account. Do NOT activate while V1 or another
 writer is connected. Existing manual paper holdings are not adopted.
@@ -89,10 +95,8 @@ paper-fill test and recovery review are required.
   Marks are persistent per mode. A risk halt does NOT cancel outstanding
   orders or liquidate holdings. It is not a guaranteed loss limit. Cash
   transfers, splits and other external changes may require review.
-- No new orders in final 20 minutes of a session. An incomplete plan
-  surviving into another trading session halts for review. One order
-  per tick plus separate reconciliation can take many hours; free-tier
-  scheduling jitter, illiquidity or outages can prevent completion.
+- No new orders in final 20 minutes of a session. The manual pilot has at most one buy and one separately approved sell.
+  Free-tier scheduling jitter, illiquidity or outages can delay reconciliation.
 - A database lease fences state updates, not a simultaneous manual broker
   writer or the small interval between the last check and POST. Never
   run another executor on this account. No browser trading controls or
@@ -104,11 +108,12 @@ paper-fill test and recovery review are required.
   stays active. Total roughly 1,600 runs in a long month, excluding manual
   triggers and other projects. Check Hobby quota; delayed/missed runs
   are possible. Outside that schedule there are no engine risk checks.
-- Telegram retains the existing daily account reports; no engine-specific
-  fill/stop alerts yet. Shadow plan, order ledger and risk state are visible
+- Telegram retains daily account reports and deduplicated engine
+  target, risk, fill and stop alerts; delivery is not guaranteed. Shadow plan, order ledger and risk state are visible
   on dashboard refresh, not a live stream. The chart remains hourly.
 - No autonomous production order execution has been validated. Continue
-  with shadow and first controlled V1 fills; do not use real money.
+  with shadow and the controlled manual pilot only after explicit approval;
+  do not use real money.
 
 ## Promotion checklist
 
