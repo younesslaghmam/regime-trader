@@ -197,3 +197,46 @@ test('authorized paper cancellation sends DELETE only to exact paper host and ac
  await io.cancel(brokerId,{authorized:true,account:key});
  assert.equal(count,1);
 });
+
+test('shadow upgrades legacy monthly plan then reassesses next day without reselecting',async()=>{
+ const h=history(),now=new Date('2026-12-28T15:00:00Z');
+ const legacy={...empty(),plan:{...plan(now),complete:true},lastRebalance:'2026-12-24',checkedDay:'2026-12-28',status:'shadow_ready'};
+ const f=fake(legacy);
+ let calls=0;
+ const hist=async()=>{calls++;return h};
+ await runEngine({io:f.io,env:creds,now,history:hist});
+ assert.equal(f.state.dailyRisk.signalDate,'2026-12-24');assert.equal(calls,1);
+ await runEngine({io:f.io,env:creds,now,history:hist});
+ assert.equal(calls,1);
+ const next={...h,sessions:[...h.sessions,'2026-12-28'],signalDate:'2026-12-28',prices:{...h.prices,SPY:series()}};
+ next.prices.SPY[252]*=.8;
+ await runEngine({io:f.io,env:creds,now:new Date('2026-12-29T15:00:00Z'),history:async()=>next});
+ assert.equal(f.state.dailyRisk.regime,'crash');
+ assert.equal(f.state.dailyRisk.gross,0);
+ assert.deepEqual(f.state.plan.weights,legacy.plan.weights);
+ assert.equal(f.state.lastRebalance,'2026-12-24');
+ assert.equal(f.posts,0);assert.equal(f.cancels,0);
+});
+test('daily review data error retains previous advisory target and retries',async()=>{
+ const now=new Date('2026-12-28T15:00:00Z'),f=fake();
+ await runEngine({io:f.io,env:creds,now,history:async()=>history()});
+ const previous=structuredClone(f.state.dailyRisk);
+ const nextDay=new Date('2026-12-29T15:00:00Z');
+ const invalid={...history(),sessions:[...history().sessions,'2026-12-28'],signalDate:'2026-12-28',prices:{SPY:series()}};
+ assert.equal((await runEngine({io:f.io,env:creds,now:nextDay,history:async()=>invalid})).ok,false);
+ assert.equal(f.state.status,'data_error');assert.deepEqual(f.state.dailyRisk,previous);
+ const valid={...invalid,prices:history().prices};
+ assert.equal((await runEngine({io:f.io,env:creds,now:nextDay,history:async()=>valid})).ok,true);
+ assert.equal(f.state.dailyRisk.signalDate,'2026-12-28');assert.equal(f.posts,0);
+});
+test('regular 21-session shadow rebalance resets prior zero advisory target',async()=>{
+ const now=new Date('2026-12-28T15:00:00Z'),f=fake();
+ await runEngine({io:f.io,env:creds,now,history:async()=>history()});
+ const s=f.state;s.dailyRisk.weights={};s.dailyRisk.gross=0;
+ const g=fake(s);
+ const sessions=[...history().sessions,...Array.from({length:21},(_,i)=>new Date(Date.parse('2026-12-25T12:00:00Z')+i*86400000).toISOString().slice(0,10))];
+ await runEngine({io:g.io,env:creds,now:new Date('2027-01-15T15:00:00Z'),history:async()=>({...history(),sessions,signalDate:sessions.at(-1)})});
+ assert.equal(g.state.lastRebalance,sessions.at(-1));
+ assert.equal(g.state.dailyRisk.baselineSignal,sessions.at(-1));assert.ok(g.state.dailyRisk.gross>0);
+ assert.equal(g.posts,0);
+});
