@@ -7,7 +7,7 @@ const {enginePanel}=require('../lib/engine_panel');
 const account={id:'synthetic-paper',status:'ACTIVE',trading_blocked:false,equity:'500',cash:'500',buying_power:'500'};
 const key=hashAccount(account.id);
 const creds={ALPACA_API_KEY:'fake',ALPACA_SECRET_KEY:'fake',SUPABASE_URL:'https://example.supabase.co',SUPABASE_SERVICE_KEY:'sb_secret_fake'};
-const env={...creds,ENGINE_MODE:'paper',ENGINE_ACCOUNT_KEY:key,ENGINE_PAPER_ACK:'I_ACCEPT_PAPER_ONLY'};
+const env={...creds,ENGINE_MODE:'paper',ENGINE_ACCOUNT_KEY:key,ENGINE_PAPER_ACK:'I_ACCEPT_PAPER_ONLY',ENGINE_PILOT_ACK:'I_ACCEPT_ONE_PAPER_ROUND_TRIP'};
 function series(drift=.001){return Array.from({length:253},(_,i)=>100*Math.exp(i*drift+.005*Math.sin(i)));}
 function history(){return {prices:{SPY:series(),...Object.fromEntries(UNIVERSE.map((s,i)=>[s,series(.001+i*.00001)]))},
  sessions:Array.from({length:253},(_,i)=>new Date(Date.parse('2026-12-24T12:00:00Z')-(252-i)*86400000).toISOString().slice(0,10)),signalDate:'2026-12-24'};}
@@ -33,7 +33,7 @@ function fake(initial={},options={}){
    if(name==='engine_claim')return options.busy?null:{state:structuredClone(state),armed:options.armed!==false};
    if(name==='engine_save'){state=structuredClone(args.p_state);saves.push(state);return true;}
    if(name==='engine_release')return true;
-   if(name==='engine_can_submit')return !options.denied&&!(options.stopAfterIntent&&args.p_intent);
+   if(name==='engine_can_pilot_submit')return !options.denied&&!(options.stopAfterIntent&&args.p_intent);
    if(name==='engine_can_cancel')return !options.cancelDenied;
    throw Error('bad RPC');
   },
@@ -42,7 +42,7 @@ function fake(initial={},options={}){
    assert.equal(state.orders.at(-1).phase,'submitting','intent must be saved before POST');
    assert.equal(state.orders.at(-1).id,order.client_order_id);
    if(options.fail)throw Error('timeout after POST');
-   return {id:'broker1',client_order_id:order.client_order_id,symbol:order.symbol,side:order.side,
+   return {id:options.brokerId||'broker1',client_order_id:order.client_order_id,symbol:order.symbol,side:order.side,
      qty:order.qty,filled_qty:'0',filled_avg_price:null,status:'accepted'};
   }
  };
@@ -107,13 +107,13 @@ test('busy lease skips all broker writes',async()=>{
 });
 test('unarmed paper account cannot submit',async()=>{
  const f=fake({}, {armed:false});
- await runEngine({io:f.io,env,now:f.now});
+ await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
  assert.equal(f.state.status,'disarmed');assert.equal(f.posts,0);
 });
 test('persist intent before POST and reconcile without a duplicate',async()=>{
  const now=new Date(),s={...empty(),started:now.toISOString(),plan:plan(now)};
  const f=fake(s);
- await runEngine({io:f.io,env,now:f.now});
+ await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
  assert.equal(f.posts,1);assert.equal(f.state.orders[0].phase,'accepted');
  const i=f.state.orders[0];
  const g=fake(f.state,{remote:{id:'broker1',client_order_id:i.id,symbol:i.symbol,side:i.side,qty:i.qty,filled_qty:i.qty,filled_avg_price:'100',status:'filled'}});
@@ -123,7 +123,7 @@ test('persist intent before POST and reconcile without a duplicate',async()=>{
 test('ambiguous submission never auto-retries',async()=>{
  const now=new Date(),s={...empty(),started:now.toISOString(),plan:plan(now)};
  const f=fake(s,{fail:true});
- await runEngine({io:f.io,env,now:f.now});
+ await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
  assert.equal(f.posts,1);assert.equal(f.state.halted,true);
  assert.equal(f.state.orders[0].phase,'submitting');
  const g=fake(f.state);
@@ -151,7 +151,7 @@ test('independent emergency stop blocks new paper intents',async()=>{
 });
 test('stop raised after durable intent prevents POST',async()=>{
  const now=new Date(),f=fake({...empty(),started:now.toISOString(),plan:plan(now)},{stopAfterIntent:true});
- await runEngine({io:f.io,env,now:f.now});
+ await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
  assert.equal(f.posts,0);assert.equal(f.state.halted,true);
  assert.equal(f.state.orders[0].phase,'not_submitted');
 });
@@ -239,4 +239,63 @@ test('regular 21-session shadow rebalance resets prior zero advisory target',asy
  assert.equal(g.state.lastRebalance,sessions.at(-1));
  assert.equal(g.state.dailyRisk.baselineSignal,sessions.at(-1));assert.ok(g.state.dailyRisk.gross>0);
  assert.equal(g.posts,0);
+});
+
+test('armed scheduled paper ticks cannot open orders; manual ack still required',async()=>{
+ const f=fake();
+ await runEngine({io:f.io,env,now:f.now});
+ assert.equal(f.state.status,'pilot_waiting');assert.equal(f.posts,0);
+ await runEngine({io:f.io,env:{...env,ENGINE_PILOT_ACK:undefined},now:f.now,pilotAction:'buy'});
+ assert.equal(f.state.status,'disarmed');assert.equal(f.posts,0);
+});
+test('pilot buy and separately approved sell reconcile one bounded round trip',async()=>{
+ const f=fake();await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
+ assert.equal(f.posts,1);const buy=f.state.orders[0];
+ assert.equal(buy.pilot,true);assert.equal(buy.symbol,'AAPL');assert.equal(buy.side,'buy');
+ assert.ok(Number(buy.qty)*Number(buy.limitPrice)<=10);
+ const filled={id:'broker1',client_order_id:buy.id,symbol:buy.symbol,side:'buy',qty:buy.qty,filled_qty:buy.qty,filled_avg_price:'100',status:'filled'};
+ const g=fake(f.state,{remote:filled});
+ await runEngine({io:g.io,env,now:g.now,pilotAction:'buy'});
+ assert.equal(g.posts,0);assert.equal(g.state.orders[0].phase,'filled');
+ const qty=Number(buy.qty),pos=[{symbol:'AAPL',side:'long',qty:buy.qty,market_value:String(qty*100)}];
+ const get=async path=>{
+  if(path==='/v2/account')return {...account,cash:String(500-qty*100),buying_power:String(500-qty*100)};
+  if(path==='/v2/positions')return pos;
+  if(path==='/v2/clock')return {is_open:true,next_close:new Date(Date.now()+3600000).toISOString()};
+  if(path.startsWith('/v2/orders?'))return [];
+  if(path.startsWith('/v2/assets/'))return {status:'active',tradable:true,fractionable:true};
+  throw Error('Unexpected '+path);
+ };
+ const h=fake(g.state,{get,brokerId:'broker2'});
+ await runEngine({io:h.io,env,now:h.now});
+ assert.equal(h.state.status,'pilot_buy_reconciled');assert.equal(h.posts,0);
+ await runEngine({io:h.io,env,now:h.now,pilotAction:'buy'});
+ assert.equal(h.posts,0);
+ await runEngine({io:h.io,env,now:h.now,pilotAction:'sell'});
+ assert.equal(h.posts,1);const sell=h.state.orders[1];
+ assert.equal(sell.side,'sell');assert.equal(sell.qty,buy.qty);
+ const j=fake(h.state,{remote:{id:'broker2',client_order_id:sell.id,symbol:'AAPL',side:'sell',qty:sell.qty,filled_qty:sell.qty,filled_avg_price:'100',status:'filled'}});
+ await runEngine({io:j.io,env,now:j.now});
+ assert.equal(j.posts,0);
+ await runEngine({io:j.io,env,now:j.now});
+ assert.equal(j.state.status,'pilot_complete');
+ await runEngine({io:j.io,env,now:j.now,pilotAction:'buy'});
+ assert.equal(j.posts,0);assert.equal(j.state.orders.length,2);
+});
+test('manual buy is refused on closed market or non-dedicated account',async()=>{
+ for(const option of ['closed','funded']){
+  const f=fake({}, {get:async path=>{
+   if(path==='/v2/account')return option==='funded'?{...account,equity:'501',cash:'501'}:account;
+   if(path==='/v2/clock')return {is_open:option!=='closed',next_close:new Date(Date.now()+3600000).toISOString()};
+   if(path==='/v2/positions'||path.startsWith('/v2/orders?'))return [];
+   throw Error('unexpected network');
+  }});
+  await runEngine({io:f.io,env,now:f.now,pilotAction:'buy'});
+  assert.equal(f.posts,0);assert.equal(f.state.orders.length,0);
+ }
+});
+test('out-of-limit pilot fill latches for review',()=>{
+ const s=empty(),intent={id:'test',symbol:'AAPL',side:'buy',qty:'.1',limitPrice:'100.00',pilot:true,phase:'submitting',filledQty:0};
+ s.orders=[intent];applyOrder(s,intent,{id:'b',client_order_id:'test',symbol:'AAPL',side:'buy',qty:'.1',filled_qty:'.1',filled_avg_price:'101',status:'filled'});
+ assert.equal(s.halted,true);assert.match(s.reason,/violates approved bounds/);
 });
