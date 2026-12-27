@@ -1,13 +1,25 @@
-# Secrets — NEVER commit
+# Secrets and local deployment configuration — never commit
 .env
+.env.*
 *.env
 !.env.example
+.vercel/
+*.pem
+*.key
 
-# Risk kill-switch artifact (written by the risk manager on max drawdown)
+# Broker state, logs and safety artifacts — keep local; do not delete as cleanup
 TRADING_BLOCKED
 state/
+logs/
+data/
+artifacts/
+*.csv
+*.parquet
+safety_patch_backup/
+config/settings.baseline.yaml
+regime_safety_patch.py
 
-# Python
+# Python environments and generated caches
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -19,24 +31,13 @@ env/
 .mypy_cache/
 .ruff_cache/
 
-# Data / logs / artifacts
-logs/*.log
-logs/*.jsonl
-*.csv
-*.parquet
-data/
-artifacts/
+# Node and generated output
+node_modules/
+coverage/
+dist/
 design-extract-output/
 
 # OS / editor
 .DS_Store
 .vscode/
 .idea/
-
-# Local trading data and development backups
-logs/
-state/
-.env
-safety_patch_backup/
-config/settings.baseline.yaml
-regime_safety_patch.py
