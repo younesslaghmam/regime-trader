@@ -19,10 +19,13 @@ The emergency gate stays closed. Do not configure real-money credentials.
 | Frozen historical research | [adaptive-strategy-v2](https://github.com/younesslaghmam/regime-trader/tree/adaptive-strategy-v2) |
 
 For offline cloud regression tests: `cd webapp && npm test`.
-The original GitHub Actions trading workflow is a separate legacy executor:
-do not enable or run it alongside the cloud project. Disable it in GitHub
-Actions before any branch consolidation. Vercel production deployments are
-manual; confirm `ENGINE_MODE=shadow` and the durable stop before deploying.
+The inherited scheduled GitHub Actions trading workflow has been removed
+from this branch. Its replacement, `.github/workflows/ci.yml`, runs only
+credential-free cloud syntax checks and offline regression tests. Keep
+Actions disabled until the trading workflow is absent from `main`; never
+run the archived executor alongside the cloud project. Vercel production
+deployments are manual; confirm `ENGINE_MODE=shadow` and the durable stop
+before deploying.
 Keep credentials, local risk state and research outputs outside Git.
 
 The following documentation describes the inherited Python framework, not the
