@@ -1,5 +1,41 @@
 # Regime Trader
 
+## Current fork — cloud paper-trading project
+
+This fork extends the original Python project with a personal Vercel dashboard,
+Supabase persistence, shadow strategy planning and Telegram notifications.
+The cloud deployment is **paper-only, shadow mode by default**. Automatic
+order execution has not been approved or validated with actual paper fills.
+The emergency gate stays closed. Do not configure real-money credentials.
+
+| Component | Location |
+|---|---|
+| Active cloud engine and dashboard | `webapp/` on `vercel-paper-engine` |
+| Setup and monitoring | [webapp/README.md](webapp/README.md) |
+| Shadow engine and order lifecycle | [webapp/ENGINE.md](webapp/ENGINE.md) |
+| Emergency control and runbook | [webapp/EMERGENCY.md](webapp/EMERGENCY.md) |
+| Python paper prototype | `regime_trader/` |
+| Docker monitoring prototype | `deployment/` |
+| Frozen historical research | [adaptive-strategy-v2](https://github.com/younesslaghmam/regime-trader/tree/adaptive-strategy-v2) |
+
+For offline cloud regression tests: `cd webapp && npm test`.
+The inherited scheduled GitHub Actions trading workflow has been removed
+from this branch. Its replacement, `.github/workflows/ci.yml`, runs only
+credential-free cloud syntax checks and offline regression tests. Keep
+Actions disabled until the trading workflow is absent from `main`; never
+run the archived executor alongside the cloud project. Vercel production
+deployments are manual; confirm `ENGINE_MODE=shadow` and the durable stop
+before deploying.
+Keep credentials, local risk state and research outputs outside Git.
+
+The following documentation describes the inherited Python framework, not the
+current cloud engine. Its setup and trading commands are historical reference,
+not instructions to enable execution.
+
+---
+
+## Original Python framework
+
 A fully-automated, **regime-aware** trading bot. It detects what kind of market
 you are in using Hidden Markov Models, sizes a portfolio allocation to match,
 enforces hard risk limits, and (optionally) places real orders through Alpaca —

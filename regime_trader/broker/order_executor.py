@@ -24,7 +24,7 @@ class OrderExecutor:
     def __init__(self, client: AlpacaClient):
         self.client = client
 
-    def submit_market_order(self, symbol: str, qty: int, side: str,
+    def submit_market_order(self, symbol: str, qty: float, side: str,
                             time_in_force: str = "day") -> OrderResult:
         if qty <= 0:
             raise ValueError("qty must be positive")
@@ -32,13 +32,13 @@ class OrderExecutor:
             raise ValueError("side must be 'buy' or 'sell'")
         payload = {
             "symbol": symbol,
-            "qty": str(int(qty)),
+            "qty": f"{qty:.9f}".rstrip("0").rstrip("."),
             "side": side,
             "type": "market",
             "time_in_force": time_in_force,
         }
         data = self.client.post("/v2/orders", json=payload)
-        logger.info("Submitted %s %d %s -> %s", side, qty, symbol, data.get("status"))
+        logger.info("Submitted %s %.9f %s -> %s", side, qty, symbol, data.get("status"))
         return self._to_result(data)
 
     def submit_bracket_order(self, symbol: str, qty: int, side: str,

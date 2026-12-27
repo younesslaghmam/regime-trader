@@ -17,6 +17,9 @@ explaining why, and refuses to trade until you read it and delete it by hand.
 from __future__ import annotations
 
 import logging
+import json
+import math
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -66,6 +69,39 @@ class RiskManager:
         self.week_open_equity: float | None = None
         self._marks_date: date | None = None
         self._marks_week: tuple[int, int] | None = None
+        self._flatten_date: date | None = None
+        self._marks_path: Path | None = None
+
+    def load_persistent_marks(self, path: Path) -> None:
+        """Restore account-specific marks; malformed state fails closed."""
+        self._marks_path = Path(path)
+        if not self._marks_path.exists():
+            return
+        data = json.loads(self._marks_path.read_text())
+        for name in ("equity_peak", "day_open_equity", "week_open_equity"):
+            value = float(data[name])
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid risk mark: {name}")
+            setattr(self, name, value)
+        self._marks_date = date.fromisoformat(data["marks_date"])
+        self._marks_week = tuple(data["marks_week"])
+        self._flatten_date = (date.fromisoformat(data["flatten_date"])
+                              if data.get("flatten_date") else None)
+
+    def _save_marks(self) -> None:
+        if self._marks_path is None:
+            return
+        self._marks_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._marks_path.with_name(self._marks_path.name + ".tmp")
+        tmp.write_text(json.dumps({
+            "equity_peak": self.equity_peak,
+            "day_open_equity": self.day_open_equity,
+            "week_open_equity": self.week_open_equity,
+            "marks_date": self._marks_date.isoformat(),
+            "marks_week": self._marks_week,
+            "flatten_date": self._flatten_date.isoformat() if self._flatten_date else None,
+        }, indent=2))
+        os.replace(tmp, self._marks_path)
 
     # ------------------------------------------------------- reference marks
     def _roll_marks(self, equity: float, now: datetime) -> None:
@@ -105,10 +141,14 @@ class RiskManager:
         logger.critical("Max drawdown hit (%.2f%%). Wrote block file: %s", drawdown * 100, self.block_path)
 
     # ------------------------------------------------------------- evaluate
-    def evaluate(self, equity: float, now: datetime | None = None) -> RiskDecision:
+    def evaluate(self, equity: float, now: datetime | None = None, *, persist: bool = True) -> RiskDecision:
         """Run every circuit breaker against current account equity."""
         now = now or datetime.now(timezone.utc)
+        if not math.isfinite(equity) or equity <= 0:
+            raise ValueError("Invalid account equity; trading refused")
         self._roll_marks(equity, now)
+        if persist:
+            self._save_marks()
 
         reasons: list[str] = []
         size_mult = 1.0
@@ -121,14 +161,18 @@ class RiskManager:
 
         peak_dd = (self.equity_peak - equity) / self.equity_peak if self.equity_peak else 0.0
         if peak_dd >= self.max_drawdown_stop:
-            self._write_block_file(equity, peak_dd)
+            if persist:
+                self._write_block_file(equity, peak_dd)
             return RiskDecision(False, True, 0.0, True,
                                 [f"max drawdown {peak_dd:.2%} -> HARD STOP"])
 
         day_dd = (self.day_open_equity - equity) / self.day_open_equity if self.day_open_equity else 0.0
         week_dd = (self.week_open_equity - equity) / self.week_open_equity if self.week_open_equity else 0.0
 
-        if day_dd >= self.daily_loss_flatten:
+        if day_dd >= self.daily_loss_flatten or self._flatten_date == now.date():
+            self._flatten_date = now.date()
+            if persist:
+                self._save_marks()
             allow_new = False
             flatten = True
             size_mult = 0.0

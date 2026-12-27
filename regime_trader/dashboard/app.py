@@ -504,7 +504,7 @@ def main():
             f"portfolio value live from Alpaca · market data through {through} (completed daily bars)"
             f"</div>", unsafe_allow_html=True)
     with bcol:
-        if st.button("↻ Refresh", use_container_width=True):
+        if st.button("↻ Refresh", width='stretch'):
             st.cache_data.clear()
             st.cache_resource.clear()
             st.rerun()
@@ -577,12 +577,12 @@ def main():
                               showspikes=True, spikecolor=TEXT, spikethickness=1, spikedash="dot",
                               spikemode="across", spikesnap="cursor")
             cfig.update_yaxes(showgrid=True, gridcolor=BORDER, gridwidth=0.4, color=MUTED)
-            st.plotly_chart(cfig, use_container_width=True, config={"displayModeBar": False})
+            st.plotly_chart(cfig, width='stretch', config={"displayModeBar": False})
 
     # --- price chart ---
     st.markdown(f"<div class='yf-h'>{anchor} price <span class='sub'>regime-detection window · "
                 f"shaded by detected regime</span></div>", unsafe_allow_html=True)
-    st.plotly_chart(price_chart(prices, series), use_container_width=True,
+    st.plotly_chart(price_chart(prices, series), width='stretch',
                     config={"displayModeBar": False})
     st.markdown(regime_ribbon(prices, series), unsafe_allow_html=True)
     present = [r for r in REGIME_COLORS if (series["canonical"] == r).any()]

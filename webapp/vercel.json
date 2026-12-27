@@ -1,0 +1,27 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/dashboard"
+    }
+  ],
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 60
+    }
+  },
+  "schedules": {
+    "paper-hourly": {
+      "path": "/api/monitor",
+      "schedule": "0 * * * *",
+      "requestMethod": "GET"
+    },
+    "paper-engine": {
+      "path": "/api/engine",
+      "schedule": "*/15 13-21 * * 1-5",
+      "requestMethod": "GET"
+    }
+  }
+}

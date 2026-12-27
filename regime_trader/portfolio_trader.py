@@ -15,6 +15,8 @@ the SAME strategy objects as the backtester, so live behaviour matches the test.
 from __future__ import annotations
 
 import json
+import hashlib
+import math
 import logging
 import time
 from dataclasses import dataclass
@@ -37,7 +39,7 @@ from regime_trader.strategy.portfolio import PortfolioConstructor
 
 logger = logging.getLogger("regime.portfolio")
 
-MIN_ORDER_NOTIONAL = 25.0   # skip dust trades smaller than this
+MIN_ORDER_NOTIONAL = 5.0   # skip dust trades smaller than this
 
 
 @dataclass
@@ -149,50 +151,110 @@ class PortfolioTrader:
 
     @staticmethod
     def plan_orders(target: dict[str, float], equity: float, prices,
-                    current_shares: dict[str, int]) -> list[tuple[str, str, int]]:
+                    current_shares: dict[str, float]) -> list[tuple[str, str, float]]:
         """Diff target weights against current shares -> (symbol, side, qty).
 
         Pure function: no broker calls, so it is directly unit-testable.
         """
-        orders: list[tuple[str, str, int]] = []
+        orders: list[tuple[str, str, float]] = []
         for sym in set(target) | set(current_shares):
             price = float(prices.get(sym, 0) or 0)
             if price <= 0:
                 continue
-            target_sh = int((target.get(sym, 0.0) * equity) / price)
-            cur_sh = int(current_shares.get(sym, 0))
-            delta = target_sh - cur_sh
-            if abs(delta) * price < MIN_ORDER_NOTIONAL:
+            target_sh = max(0.0, int((target.get(sym, 0.0) * equity / price) * 10**9) / 10**9)
+            cur_sh = float(current_shares.get(sym, 0))
+            delta = round(target_sh - cur_sh, 9)
+            if delta == 0 or (abs(delta) * price < MIN_ORDER_NOTIONAL and not (target_sh == 0 and delta < 0)):
                 continue
             orders.append((sym, "buy" if delta > 0 else "sell", abs(delta)))
         # Sells first to free up buying power, then buys.
         orders.sort(key=lambda o: 0 if o[1] == "sell" else 1)
         return orders
 
+    def _require_paper(self) -> None:
+        if (not self.creds.paper or
+                self.creds.base_url.rstrip("/") != "https://paper-api.alpaca.markets"):
+            raise RuntimeError("Safety patch permits paper trading only")
+
+    def _pending_orders(self):
+        return self.client.get("/v2/orders", params={"status": "open", "limit": 500})
+
+    def _flatten_safely(self) -> None:
+        """Cancel outstanding buys, wait for pending sells, then close residuals."""
+        self._require_paper()
+        pending = self._pending_orders()
+        if pending:
+            for order in pending:
+                if order.get("side") == "buy":
+                    self.executor.cancel_order(order["id"])
+            logger.warning("Flatten deferred until pending orders resolve")
+            return
+        if not self.client.is_market_open():
+            logger.warning("Flatten deferred: market closed")
+            return
+        if self.positions.list_positions():
+            self.executor.close_all_positions()
+            logger.warning("Liquidation requested; verify actual fills")
+
+    def _validate_plan(self, account, weights, orders, prices, current_shares):
+        self._require_paper()
+        if account.status != "ACTIVE" or account.raw.get("trading_blocked", True):
+            raise RuntimeError("Account not eligible for trading")
+        if not self.client.is_market_open():
+            raise RuntimeError("Market closed; no orders submitted")
+        if self._pending_orders():
+            raise RuntimeError("Pending orders exist; wait for reconciliation")
+        if any(not math.isfinite(w) or w < 0 or w > self.risk.max_position_weight + 1e-9
+               for w in weights.values()):
+            raise RuntimeError("Invalid target weight")
+        if not self.risk.within_leverage(account.equity, sum(weights.values()) * account.equity):
+            raise RuntimeError("Target exceeds exposure cap")
+        if any(not math.isfinite(q) or q < 0 for q in current_shares.values()):
+            raise RuntimeError("Unexpected position: short or invalid holding")
+        buys = 0.0
+        for sym, side, qty in orders:
+            price = float(prices.get(sym, 0) or 0)
+            if not math.isfinite(qty) or qty <= 0 or not math.isfinite(price) or price <= 0:
+                raise RuntimeError(f"Invalid order or price: {sym}")
+            asset = self.client.get(f"/v2/assets/{sym}")
+            if not (asset.get("tradable") and asset.get("fractionable") and asset.get("status") == "active"):
+                raise RuntimeError(f"Asset not fractionally tradable: {sym}")
+            if side == "buy":
+                buys += qty * price
+            elif side != "sell" or qty > current_shares.get(sym, 0) + 1e-9:
+                raise RuntimeError(f"Invalid sell quantity: {sym}")
+        # Do not rely on unsettled sale proceeds or margin. Completed-close prices
+        # are estimates, so keep a 2% buffer; broker checks still matter.
+        if buys * 1.02 > min(account.cash, account.buying_power) + 1e-9:
+            raise RuntimeError("Estimated purchases exceed buffered cash; no orders submitted")
+
     # -------------------------------------------------------------- rebalance
-    def rebalance(self, dry_run: bool = False) -> list[tuple[str, str, int]]:
+    def rebalance(self, dry_run: bool = False) -> list[tuple[str, str, float]]:
         account = self.client.get_account()
         equity = account.equity
-        decision = self.risk.evaluate(equity)
+        decision = self.risk.evaluate(equity, persist=not dry_run)
         log_event(logger, logging.INFO, f"Risk: {', '.join(decision.reasons)}",
                   event="risk_check", equity=equity, size_mult=decision.size_multiplier)
 
-        if decision.halted:
-            self.alerts.critical("Trading halted (block file). Manual reset required.")
+        if decision.halted or decision.flatten_all:
+            self.alerts.critical(f"Risk halt / flatten at equity {equity:,.2f}.")
+            if dry_run:
+                print("[DRY RUN] Risk halt: would cancel buys and liquidate positions")
+            else:
+                self._flatten_safely()
             return []
-        if decision.flatten_all:
-            self.alerts.critical(f"Daily flatten breaker at equity {equity:,.0f}.")
-            if not dry_run:
-                self.executor.cancel_all()
-                self.executor.close_all_positions()
-            return []
+        if not dry_run:
+            self._require_paper()
+            if not self.client.is_market_open() or self._pending_orders():
+                logger.info("Rebalance deferred: market closed or orders pending")
+                return []
 
         closes = get_histories(self.universe + [self.anchor], self.train_lookback + 60).dropna(axis=1)
         basket = self.compute_target(closes)
         # Circuit-breaker size multiplier scales the whole book.
         weights = {t: w * decision.size_multiplier for t, w in basket.weights.items()}
         prices = closes.iloc[-1]
-        current_shares = {p.symbol: int(float(p.qty)) for p in self.positions.list_positions()}
+        current_shares = {p.symbol: float(p.qty) for p in self.positions.list_positions()}
         orders = self.plan_orders(weights, equity, prices, current_shares)
 
         log_event(logger, logging.INFO,
@@ -204,23 +266,17 @@ class PortfolioTrader:
             self._print_plan(basket, weights, orders, equity)
             return orders
 
-        # Cancel any still-open orders first. The plan was diffed against FILLED
-        # positions only, so without this a run that fires while previous orders
-        # are still queued (e.g. market closed) would stack a duplicate basket.
-        try:
-            self.executor.cancel_all()
-        except Exception as exc:
-            logger.warning("cancel_all before rebalance failed: %s", exc)
-
+        self._validate_plan(account, weights, orders, prices, current_shares)
         for sym, side, qty in orders:
-            try:
-                self.executor.submit_market_order(sym, qty, side)
-                log_event(logger, logging.INFO, f"{side} {qty} {sym}",
-                          event="order", symbol=sym, side=side, qty=qty, regime=basket.regime)
-            except Exception as exc:
-                logger.error("order failed %s %s %s: %s", side, qty, sym, exc)
-                self.alerts.warning(f"Order failed {side} {qty} {sym}: {exc}")
-        self._save_state(basket)
+            result = self.executor.submit_market_order(sym, qty, side)
+            if not result.id or result.status in {"rejected", "canceled", "expired"}:
+                raise RuntimeError(f"Order not accepted: {sym}; reconcile before continuing")
+            log_event(logger, logging.INFO, f"{side} {qty} {sym}",
+                      event="order", symbol=sym, side=side, qty=qty, regime=basket.regime)
+        # A submission is not a fill. Only record a completed rebalance after
+        # a later evaluation sees no open orders and no outstanding plan.
+        if not orders:
+            self._save_state(TargetBasket(basket.regime, basket.selected, weights))
         return orders
 
     def _print_plan(self, basket, weights, orders, equity):
@@ -232,9 +288,9 @@ class PortfolioTrader:
             print("Target basket:")
             for t, w in sorted(weights.items(), key=lambda x: -x[1]):
                 print(f"  {t:6s} {w:6.1%}  (${w*equity:,.0f})")
-        print(f"Orders ({len(orders)}):" if orders else "Orders: none (already aligned)")
+        print(f"Orders ({len(orders)}):" if orders else "Orders: none (aligned or below minimum size)")
         for sym, side, qty in orders:
-            print(f"  {side.upper():4s} {qty:>5d} {sym}")
+            print(f"  {side.upper():4s} {qty:>12.9f} {sym}")
 
     # -------------------------------------------------------------- schedule
     def _load_state(self) -> dict:
@@ -270,8 +326,13 @@ class PortfolioTrader:
 
     # -------------------------------------------------------------- loop
     def run(self, once: bool = False, dry_run: bool = False, force: bool = False) -> None:
+        if not dry_run:
+            self._require_paper()
         if not self.connect():
             return
+        account_id = str(self.client.get_account().raw["id"])
+        account_key = hashlib.sha256(account_id.encode()).hexdigest()[:16]
+        self.risk.load_persistent_marks(PROJECT_ROOT / "state" / f"risk_{account_key}.json")
         poll = self.settings.get("execution.poll_seconds", 60)
         logger.info("Portfolio loop started (rebalance every %dd, paper=%s).",
                     self.rebalance_days, self.creds.paper)
@@ -279,7 +340,7 @@ class PortfolioTrader:
             try:
                 now = datetime.now(timezone.utc)
                 equity = self.client.get_account().equity
-                decision = self.risk.evaluate(equity, now)
+                decision = self.risk.evaluate(equity, now, persist=not dry_run)
                 # Full rebalance on breakers, when forced, or on the monthly cadence.
                 if (decision.halted or decision.flatten_all or force
                         or self._due_for_rebalance(now)):
@@ -298,14 +359,15 @@ class PortfolioTrader:
                             print(f"[DRY RUN] regime {regime} is risk-off -> "
                                   f"would sell all positions and hold cash")
                         else:
-                            self.executor.cancel_all()
-                            self.executor.close_all_positions()
+                            self._flatten_safely()
                     else:
                         logger.info("No action (regime=%s, holding=%s). Next rebalance <= %dd.",
                                     regime, holding, self.rebalance_days)
             except Exception as exc:
                 logger.exception("Portfolio loop iteration failed: %s", exc)
                 self.alerts.warning(f"Loop error: {exc}")
+                if not dry_run:
+                    raise
             if once:
                 break
             time.sleep(poll)
