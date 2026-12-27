@@ -10,11 +10,16 @@ module.exports=async function(req,res){
     const saved=await persist(s);
     // DB uniqueness claims each observed UTC hour. At most one send attempt.
     // If Telegram fails after the claim, do not automatically duplicate a report.
-    let notified=false;
-    if(saved.inserted&&reportDue(saved.slot))notified=await report(s);
-    let performance;
-    try{performance=await recordPerformance(s);}catch{performance={stored:false,reason:'benchmark observation failed'};console.error('Benchmark observation failed; check data and migration.');}
-    return res.end(JSON.stringify({ok:true,stored:saved.inserted,telegram:notified,performance}));
+    const [notification,performance]=await Promise.allSettled([
+      saved.inserted&&reportDue(saved.slot)?report(s):Promise.resolve(false),
+      recordPerformance(s)
+    ]);
+    if(notification.status==='rejected')console.error('Daily Telegram report failed.');
+    if(performance.status==='rejected')console.error('Benchmark observation failed; check data and migration.');
+    return res.end(JSON.stringify({ok:true,stored:saved.inserted,
+      telegram:notification.status==='fulfilled'?notification.value:false,
+      telegramError:notification.status==='rejected',
+      performance:performance.status==='fulfilled'?performance.value:{stored:false,reason:'benchmark observation failed'}}));
   }catch{
     console.error('Paper observation or notification failed; check configuration and provider health.');
     res.statusCode=502;return res.end('{"ok":false}');
