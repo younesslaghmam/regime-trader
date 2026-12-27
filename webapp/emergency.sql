@@ -12,22 +12,11 @@ alter table public.paper_engine_control enable row level security;
 revoke all on public.paper_engine_control from public,anon,authenticated,service_role;
 grant select on public.paper_engine_control to service_role;
 
--- A missing stop record, expired lease or disarmed account denies submission.
--- Final check also verifies the exact durable intent exists before a POST.
+-- Legacy automatic submission is retired. The separate pilot.sql migration
+-- defines the only authorized manual submission gate. Re-running this
+-- emergency migration cannot reopen the legacy gate.
 create or replace function public.engine_can_submit(p_account text,p_owner text,p_intent text)
-returns boolean language sql security definer set search_path = '' as $$
- select exists(
-  select 1 from public.paper_engine_state e
-  join public.paper_engine_control c on c.id=1 and c.stopped=false
-  where e.account_key=p_account and e.mode='paper' and e.armed=true
-    and e.lease_owner=p_owner and e.lease_until>clock_timestamp()
-    and coalesce(e.state->>'halted','false')='false'
-    and (p_intent is null or exists(
-      select 1 from jsonb_array_elements(coalesce(e.state->'orders','[]'::jsonb)) o
-      where o->>'id'=p_intent and o->>'phase'='submitting'
-    ))
- );
-$$;
+returns boolean language sql security definer set search_path = '' as $$ select false $$;
 
 -- Cancellation is restricted to a verified owned intent and a durable stop.
 -- A disarmed engine may cancel its own pending orders; it cannot buy or sell.

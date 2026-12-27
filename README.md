@@ -13,6 +13,9 @@ The emergency gate stays closed. Do not configure real-money credentials.
 | Active cloud engine and dashboard | `webapp/` on `vercel-paper-engine` |
 | Setup and monitoring | [webapp/README.md](webapp/README.md) |
 | Shadow engine and order lifecycle | [webapp/ENGINE.md](webapp/ENGINE.md) |
+| Daily advisory risk | [webapp/DAILY_RISK.md](webapp/DAILY_RISK.md) |
+| Manual controlled paper pilot | [webapp/PILOT.md](webapp/PILOT.md) |
+| Independent virtual research | [webapp/RESEARCH.md](webapp/RESEARCH.md) |
 | Emergency control and runbook | [webapp/EMERGENCY.md](webapp/EMERGENCY.md) |
 | Python paper prototype | `regime_trader/` |
 | Docker monitoring prototype | `deployment/` |
@@ -22,8 +25,8 @@ For offline cloud regression tests: `cd webapp && npm test`.
 The inherited scheduled GitHub Actions trading workflow has been removed
 from this branch. Its replacement, `.github/workflows/ci.yml`, runs only
 credential-free cloud syntax checks and offline regression tests. Keep
-Actions disabled until the trading workflow is absent from `main`; never
-run the archived executor alongside the cloud project. Vercel production
+the archived trading workflow disabled; offline CI may run on `main` and
+`vercel-paper-engine`. Never run the archived executor alongside the cloud project. Vercel production
 deployments are manual; confirm `ENGINE_MODE=shadow` and the durable stop
 before deploying.
 Keep credentials, local risk state and research outputs outside Git.

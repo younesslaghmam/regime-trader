@@ -1,7 +1,7 @@
 # Emergency stop — shadow rollout
 
-Run webapp/emergency.sql once in the existing Supabase SQL Editor, then
-pull the branch and run npm test (expected 36 tests). Deploy only with
+For the original emergency-control setup, run webapp/emergency.sql once in the existing Supabase SQL Editor, then
+pull the branch and run npm test (expected 71 tests in the manual pilot release). Apply pilot.sql as described in PILOT.md. Deploy only with
 ENGINE_MODE=shadow. The new independent stop defaults to active. No
 new credentials or schedule are needed. Do not clear the stop or arm
 paper execution in this release.
@@ -67,8 +67,9 @@ request. The current shadow deployment cannot cancel or submit anything.
 For immediate intervention use the Alpaca paper UI. No automatic
 liquidation or guaranteed loss ceiling. No real-money host.
 
-The database stop protects this updated cloud implementation only.
-It cannot stop a separate Python V1 process or an older deployment.
+The database stop protects the updated cloud implementation. The pilot.sql
+migration also retires the legacy submission RPC, but cannot stop a separate
+Python V1 process, an external writer, or an already submitted order.
 Retain one executor at most. Synthetic tests validate intent lifecycle
 and transport gating, not real exchange fills or actual RPC behavior.
 Verify SQL migration and shadow status before Monday.

@@ -5,6 +5,7 @@ const {notifyState}=require('./engine_alerts');
 const {hashAccount,clientId}=require('./engine_transport');
 const {target,completedHistory,nyDate,dateShift,UNIVERSE}=require('./engine_strategy');
 const {review:reviewDailyRisk,VERSION:DAILY_RISK_VERSION}=require('./daily_risk');
+const {ACK:PILOT_ACK,pilotTarget,validPilotOrder}=require('./paper_pilot');
 
 const TERMINAL=new Set(['filled','canceled','expired','rejected','replaced','not_submitted']);
 const LIVE=new Set(['new','accepted','pending_new','accepted_for_bidding','partially_filled','pending_cancel','pending_replace','done_for_day','stopped','suspended','calculated']);
@@ -64,6 +65,11 @@ function applyOrder(state,intent,remote){
  intent.brokerId=remote.id;intent.filledQty=fill;
  intent.filledAvgPrice=remote.filled_avg_price==null?null:num(remote.filled_avg_price);
  intent.phase=remote.status;intent.updatedAt=new Date().toISOString();
+ if(intent.pilot===true&&fill>0){
+  const avg=intent.filledAvgPrice,limit=num(intent.limitPrice);
+  if(!Number.isFinite(avg)||avg<=0||(intent.side==='buy'&&(avg>limit+1e-8||fill*avg>10+1e-8))||(intent.side==='sell'&&avg<limit-1e-8))
+   latch(state,'Pilot fill price or notional violates approved bounds; review broker');
+ }
  if(TERMINAL.has(intent.phase)&&
     (intent.phase!=='filled'||!near(fill,num(intent.qty))))latch(state,'Order ended without full fill; reconcile manually');
 }
@@ -100,7 +106,8 @@ function makeOrder({sym,weight,pos,account,quote,accountKey,signalDate,now,gross
  if(Math.abs(delta)<5&&!(weight===0&&current>0))return null;
  const side=delta>0?'buy':'sell';
  const price=side==='buy'?Math.ceil(ask*100)/100:Math.floor(bid*100)/100;
- const qty=floorQty(side==='buy'?delta/price:Math.min(current,weight===0?current:-delta/price));
+ const qty=side==='sell'&&weight===0?Number(current.toFixed(9)):floorQty(side==='buy'?delta/price:Math.min(current,-delta/price));
+ if(side==='sell'&&qty>current+1e-12)throw Error('Sell quantity exceeds owned position');
  if(qty<=0)return null;
  if(side==='buy'&&(qty*price*1.02>Math.min(cash,bp)+1e-8||gross+qty*price>equity*.80+1e-8||
     (pos?.value||0)+qty*price>equity*.10+1e-8))throw Error('Cash or gross/name exposure guard');
@@ -114,7 +121,7 @@ function orderSummary(rows){
    qty:String(o.qty??''),filledQty:String(o.filled_qty??''),submittedAt:o.submitted_at??null,
    filledAvgPrice:o.filled_avg_price??null}));
 }
-async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=new Date(),history=completedHistory}){
+async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=new Date(),history=completedHistory,pilotAction='observe'}){
  state.lastTick=now.toISOString();
  riskCheck(state,account,now);
  // Persist the breaker before any possible broker mutation.
@@ -157,90 +164,71 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=n
    return;
   }
   if(state.halted){await save();return;}
-  if(armed!==true||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey){
-   status(state,'disarmed','Paper execution requires explicit account-bound arming');await save();return;
+  // Scheduled paper ticks reconcile only. New orders require a separate
+  // authenticated manual POST, explicit side, arming and pilot acknowledgement.
+  if(pilotAction==='observe'){
+   if(state.orders.length){
+    const p=holdings(rawPos);
+    if(open.length||!matchesOwned(state,p)){latch(state,'Pilot holdings or open orders do not reconcile');await save();return;}
+    if(state.orders.every(o=>o.pilot===true&&o.phase==='filled')&&state.orders.length===2&&Object.keys(p).length===0){
+     status(state,'pilot_complete','Round trip reconciled; no further pilot submissions allowed');await save();return;
+    }
+    if(state.orders.length===1&&state.orders[0].pilot===true&&state.orders[0].phase==='filled'){
+     status(state,'pilot_buy_reconciled','Buy reconciled; separate manual sell approval required');await save();return;
+    }
+   }
+   status(state,'pilot_waiting','Manual pilot approval required; scheduled ticks never submit');await save();return;
   }
-  if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:null})!==true){latch(state,'Database submission gate closed');await save();return;}
+  if(armed!==true||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey||env.ENGINE_PILOT_ACK!==PILOT_ACK){
+   status(state,'disarmed','Pilot requires explicit account-bound arming and acknowledgement');await save();return;
+  }
+  if(await io.rpc('engine_can_pilot_submit',{p_account:accountKey,p_owner:owner,p_intent:null})!==true){latch(state,'Database submission gate closed');await save();return;}
   let pos;
   try{pos=holdings(rawPos);}catch{latch(state,'Unexpected positions; dedicated empty account required at start');await save();return;}
   if(open.length||!matchesOwned(state,pos)){latch(state,'External order or holding mismatch; single writer required');await save();return;}
-  if(!state.started){
-   if(rawPos.length||state.orders.length||Math.abs(num(account.equity)-500)>.01||Math.abs(num(account.cash)-500)>.01){
-    latch(state,'Initial paper pilot requires dedicated empty $500 account');await save();return;
-   }
-   state.started=now.toISOString();await save();
-  }
   if(!clock.is_open){status(state,'market_closed','No submissions outside regular market hours');await save();return;}
   const remaining=new Date(clock.next_close).getTime()-now.getTime();
   if(!Number.isFinite(remaining)||remaining<20*60000){status(state,'near_close','No new orders in final 20 minutes');await save();return;}
-  if(state.plan&&!state.plan.complete&&state.plan.symbols.every(s=>state.plan.done.includes(s))){
-   state.plan.complete=true;state.lastRebalance=state.plan.signalDate;
-   status(state,'aligned','Plan completed and holdings reconciled');await save();return;
+  const candidate=pilotTarget({state,positions:pos,account,action:pilotAction});
+  if(!candidate){status(state,'pilot_waiting','Pilot action not eligible; no order created');await save();return;}
+  const sym=candidate.symbol;
+  const [asset,quotes]=await Promise.all([io.get('/v2/assets/'+sym),io.data('/v2/stocks/quotes/latest?'+new URLSearchParams({symbols:sym,feed:'iex'}))]);
+  if(!asset||asset.status!=='active'||asset.tradable!==true||asset.fractionable!==true||!quotes.quotes?.[sym])throw Error('Asset/quote unavailable');
+  const [latest,latestClock,latestOpen,latestRawPos]=await Promise.all([io.get('/v2/account'),io.get('/v2/clock'),io.get('/v2/orders?status=open&limit=500'),io.get('/v2/positions')]);
+  const freshPos=holdings(latestRawPos),freshNow=new Date();
+  const closeTime=new Date(latestClock.next_close).getTime();
+  if(hashAccount(latest.id)!==accountKey||latest.status!=='ACTIVE'||latest.trading_blocked!==false||
+     latestClock.is_open!==true||!Number.isFinite(closeTime)||closeTime-freshNow.getTime()<20*60000||
+     !Array.isArray(latestOpen)||latestOpen.length||!matchesOwned(state,freshPos)||!near(num(latest.cash),num(account.cash))){
+   status(state,'deferred','Account changed during planning; no submission');await save();return;
   }
-  if(state.plan&&!state.plan.complete&&state.plan.tradeDate!==nyDate(now)){
-   latch(state,'Incomplete plan expired at end of its trading session');await save();return;
+  riskCheck(state,latest,freshNow);await save();if(state.halted)return;
+  const fresh=pilotTarget({state,positions:freshPos,account:latest,action:pilotAction});
+  if(!fresh){status(state,'deferred','Pilot eligibility changed');await save();return;}
+  const gross=Object.values(freshPos).reduce((a,p)=>a+p.value,0);
+  const order=makeOrder({sym,weight:fresh.weight,pos:freshPos[sym],account:latest,quote:quotes.quotes[sym],
+    accountKey,signalDate:'controlled-pilot-v1',now:freshNow,gross});
+  if(!validPilotOrder(order,pilotAction,freshPos[sym])){status(state,'pilot_waiting','Pilot order outside fixed bounds; no submission');await save();return;}
+  if(state.orders.some(o=>o.id===order.client_order_id)){latch(state,'Duplicate intent prevented');await save();return;}
+  const pilotIntent={id:order.client_order_id,symbol:sym,side:order.side,qty:order.qty,limitPrice:order.limit_price,
+    pilot:true,phase:'submitting',filledQty:0,createdAt:freshNow.toISOString()};
+  state.orders.push(pilotIntent);
+  status(state,'submitting','Durable manually approved pilot intent: '+pilotAction);await save();
+  if(await io.rpc('engine_can_pilot_submit',{p_account:accountKey,p_owner:owner,p_intent:pilotIntent.id})!==true){
+   pilotIntent.phase='not_submitted';latch(state,'Emergency submission gate closed before POST');await save();return;
   }
-  if(state.plan&&!state.plan.complete){
-   const plan=state.plan;validateWeights(plan.weights);
-   if(state.orders.length>=1000){latch(state,'Ledger capacity reached; archive before continuing');await save();return;}
-   const remainingNames=plan.symbols.filter(s=>!plan.done.includes(s));
-   if(!remainingNames.length){
-    plan.complete=true;state.lastRebalance=plan.signalDate;status(state,'aligned','Plan completed');await save();return;
-   }
-   const eq=num(account.equity);
-   const sym=remainingNames.sort((a,b)=>((plan.weights[a]||0)*eq-(pos[a]?.value||0))-((plan.weights[b]||0)*eq-(pos[b]?.value||0))||a.localeCompare(b))[0];
-   const [asset,quotes]=await Promise.all([io.get('/v2/assets/'+sym),io.data('/v2/stocks/quotes/latest?'+new URLSearchParams({symbols:sym,feed:'iex'}))]);
-   if(!asset||asset.status!=='active'||asset.tradable!==true||asset.fractionable!==true||!quotes.quotes?.[sym])throw Error('Asset/quote unavailable');
-   // Refresh account, clock, positions and open orders immediately before intent.
-   const [latest,latestClock,latestOpen,latestRawPos]=await Promise.all([io.get('/v2/account'),io.get('/v2/clock'),io.get('/v2/orders?status=open&limit=500'),io.get('/v2/positions')]);
-   if(hashAccount(latest.id)!==accountKey||latest.status!=='ACTIVE'||latest.trading_blocked!==false||
-      latestClock.is_open!==true||new Date(latestClock.next_close).getTime()-Date.now()<20*60000||
-      !Array.isArray(latestOpen)||latestOpen.length||!matchesOwned(state,holdings(latestRawPos))||
-      !near(num(latest.cash),num(account.cash))){
-    status(state,'deferred','Account changed during planning; re-evaluate next run');await save();return;
-   }
-   riskCheck(state,latest,new Date());await save();
-   if(state.halted)return;
-   const freshPos=holdings(latestRawPos);
-   const gross=Object.values(freshPos).reduce((s,p)=>s+p.value,0);
-   const order=makeOrder({sym,weight:plan.weights[sym]||0,pos:freshPos[sym],account:latest,
-      quote:quotes.quotes[sym],accountKey,signalDate:plan.signalDate,now:new Date(),gross});
-   if(!order){plan.done.push(sym);status(state,'aligned','Position below adjustment minimum: '+sym);await save();return;}
-   if(state.orders.some(o=>o.id===order.client_order_id)){latch(state,'Duplicate intent prevented');await save();return;}
-   const intent={id:order.client_order_id,symbol:sym,side:order.side,qty:order.qty,limitPrice:order.limit_price,
-     phase:'submitting',filledQty:0,createdAt:new Date().toISOString()};
-   state.orders.push(intent);plan.done.push(sym);
-   // Durable write before POST. If invocation crashes now, the next run
-   // looks up this client ID and never submits the ambiguous intent again.
-   status(state,'submitting','Durable paper limit intent: '+sym);await save();
-   // Re-check the current stop, arming flag, lease and exact intent after persisting.
-   if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:intent.id})!==true){
-    intent.phase='not_submitted';latch(state,'Emergency submission gate closed before POST');await save();return;
-   }
-   try{
-    const remote=await io.submit(order,{armed,account:accountKey});
-    applyOrder(state,intent,remote);status(state,'reconciling','Paper order submitted; verify cumulative fills');
-   }catch{latch(state,'Submission outcome uncertain; reconcile by client order ID');}
-   await save();return;
-  }
-  if(state.checkedDay===nyDate(now)&&state.lastRebalance){status(state,'idle','Rebalance not due');await save();return;}
+  try{
+   const remote=await io.submit(order,{armed,account:accountKey,pilot:true,side:pilotAction,positionQty:freshPos[sym]?.qty});
+   applyOrder(state,pilotIntent,remote);status(state,'reconciling','Manual pilot submitted; verify cumulative fills');
+  }catch{latch(state,'Submission outcome uncertain; reconcile by client order ID');}
+  await save();return;
  }
- const h=await history(io,now);
- const since=state.lastRebalance?h.sessions.filter(d=>d>state.lastRebalance).length:Infinity;
- if(since<21){state.checkedDay=nyDate(now);status(state,mode==='shadow'?'shadow_ready':'idle','Next 21-session rebalance not due');await save();return;}
- const t=target(h.prices);validateWeights(t.weights);
- state.checkedDay=nyDate(now);
- state.plan={signalDate:h.signalDate,tradeDate:nyDate(now),regime:t.regime,eligible:t.eligible,
-   weights:t.weights,createdAt:now.toISOString(),feed:'iex',complete:mode==='shadow',
-   symbols:[...new Set([...Object.keys(t.weights),...(mode==='paper'?rawPos.map(p=>p.symbol):[])])],done:[]};
- if(mode==='shadow')state.lastRebalance=h.signalDate;
- status(state,mode==='shadow'?'shadow_ready':'planned',
-   mode==='shadow'?'Calculated target only; orders disabled':'Plan saved; execution begins on later tick');
- await save();
 }
-async function runEngine({io,env=process.env,now=new Date(),history,send}){
+
+async function runEngine({io,env=process.env,now=new Date(),history,send,pilotAction='observe'}){
  const mode=env.ENGINE_MODE||'shadow';
  if(!['shadow','paper'].includes(mode))throw Error('Invalid engine mode');
+ if(!['observe','buy','sell'].includes(pilotAction)||(mode!=='paper'&&pilotAction!=='observe'))throw Error('Invalid manual pilot action');
  const account=await io.get('/v2/account');
  if(!account.id)throw Error('Missing account identity');
  const accountKey=hashAccount(account.id),owner=crypto.randomUUID();
@@ -255,7 +243,7 @@ async function runEngine({io,env=process.env,now=new Date(),history,send}){
  const wasError=state.status==='data_error';
  try{
   if(state.version!==1||!Array.isArray(state.orders))throw Error('Invalid persisted state');
-  await tick({io,state,account,accountKey,armed:claim.armed,mode,env,save,owner,now,history});
+  await tick({io,state,account,accountKey,armed:claim.armed,mode,env,save,owner,now,history,pilotAction});
   if(wasError&&state.status!=='data_error'&&!state.halted){state.recoveredAt=now.toISOString();delete state.errorSince;await save();}
   await alert();
   return {ok:true,mode,status:state.status};
