@@ -101,7 +101,8 @@ function makeOrder({sym,weight,pos,account,quote,accountKey,signalDate,now,gross
  if(Math.abs(delta)<5&&!(weight===0&&current>0))return null;
  const side=delta>0?'buy':'sell';
  const price=side==='buy'?Math.ceil(ask*100)/100:Math.floor(bid*100)/100;
- const qty=floorQty(side==='buy'?delta/price:Math.min(current,weight===0?current:-delta/price));
+ const qty=side==='sell'&&weight===0?Number(current.toFixed(9)):floorQty(side==='buy'?delta/price:Math.min(current,-delta/price));
+ if(side==='sell'&&qty>current+1e-12)throw Error('Sell quantity exceeds owned position');
  if(qty<=0)return null;
  if(side==='buy'&&(qty*price*1.02>Math.min(cash,bp)+1e-8||gross+qty*price>equity*.80+1e-8||
     (pos?.value||0)+qty*price>equity*.10+1e-8))throw Error('Cash or gross/name exposure guard');
@@ -164,7 +165,7 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=n
   if(armed!==true||env.ENGINE_PAPER_ACK!=='I_ACCEPT_PAPER_ONLY'||env.ENGINE_ACCOUNT_KEY!==accountKey||env.ENGINE_PILOT_ACK!==PILOT_ACK){
    status(state,'disarmed','Pilot requires explicit account-bound arming and acknowledgement');await save();return;
   }
-  if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:null})!==true){latch(state,'Database submission gate closed');await save();return;}
+  if(await io.rpc('engine_can_pilot_submit',{p_account:accountKey,p_owner:owner,p_intent:null})!==true){latch(state,'Database submission gate closed');await save();return;}
   let pos;
   try{pos=holdings(rawPos);}catch{latch(state,'Unexpected positions; dedicated empty account required at start');await save();return;}
   if(open.length||!matchesOwned(state,pos)){latch(state,'External order or holding mismatch; single writer required');await save();return;}
@@ -196,7 +197,7 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=n
     pilot:true,phase:'submitting',filledQty:0,createdAt:freshNow.toISOString()};
   state.orders.push(pilotIntent);
   status(state,'submitting','Durable manually approved pilot intent: '+pilotAction);await save();
-  if(await io.rpc('engine_can_submit',{p_account:accountKey,p_owner:owner,p_intent:pilotIntent.id})!==true){
+  if(await io.rpc('engine_can_pilot_submit',{p_account:accountKey,p_owner:owner,p_intent:pilotIntent.id})!==true){
    pilotIntent.phase='not_submitted';latch(state,'Emergency submission gate closed before POST');await save();return;
   }
   try{
