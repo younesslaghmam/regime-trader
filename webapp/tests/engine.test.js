@@ -10,7 +10,7 @@ const creds={ALPACA_API_KEY:'fake',ALPACA_SECRET_KEY:'fake',SUPABASE_URL:'https:
 const env={...creds,ENGINE_MODE:'paper',ENGINE_ACCOUNT_KEY:key,ENGINE_PAPER_ACK:'I_ACCEPT_PAPER_ONLY'};
 function series(drift=.001){return Array.from({length:253},(_,i)=>100*Math.exp(i*drift+.005*Math.sin(i)));}
 function history(){return {prices:{SPY:series(),...Object.fromEntries(UNIVERSE.map((s,i)=>[s,series(.001+i*.00001)]))},
- sessions:Array.from({length:253},(_,i)=>'2026-01-'+i),signalDate:'2026-12-24'};}
+ sessions:Array.from({length:253},(_,i)=>new Date(Date.parse('2026-12-24T12:00:00Z')-(252-i)*86400000).toISOString().slice(0,10)),signalDate:'2026-12-24'};}
 function plan(now){return {signalDate:'2026-12-24',tradeDate:nyDate(now),regime:'bull',eligible:63,
  weights:{AAPL:.08},symbols:['AAPL'],done:[],complete:false};}
 function fake(initial={},options={}){
@@ -95,7 +95,7 @@ test('cumulative partial fill is not double counted; terminal incomplete latches
 });
 test('shadow computes target and never submits',async()=>{
  const f=fake();
- const result=await runEngine({io:f.io,env:creds,now:f.now,history:async()=>history()});
+ const result=await runEngine({io:f.io,env:creds,now:new Date('2026-12-28T15:00:00Z'),history:async()=>history()});
  assert.equal(result.ok,true);assert.equal(f.state.status,'shadow_ready');
  assert.equal(f.posts,0);assert.equal(f.state.orders.length,0);
  assert.equal(f.state.plan.regime,'bull');
