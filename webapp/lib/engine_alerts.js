@@ -10,8 +10,11 @@ function candidates(state,mode){
  else if(state.recoveredAt)add('recovery|'+state.recoveredAt,'✅ Shadow engine recovered from a data error.');
  if(state.plan&&!state.halted&&state.status!=='data_error'){
   const p=state.plan;
-  const gross=Object.values(p.weights||{}).reduce((a,b)=>a+b,0);
-  add('plan|'+p.signalDate,'📊 '+mode.toUpperCase()+' target calculated\nSignal: '+p.signalDate+' | Regime: '+p.regime+'\nTarget exposure: '+(gross*100).toFixed(2)+'%\n'+Object.entries(p.weights||{}).map(([s,w])=>s+' '+(w*100).toFixed(2)+'%').join(', ')+'\nTarget only, not a fill.');
+  const daily=mode==='shadow'&&state.dailyRisk?.baselineSignal===p.signalDate?state.dailyRisk:null;
+  const weights=daily?.weights||p.weights||{};
+  const gross=Object.values(weights).reduce((a,b)=>a+b,0);
+  add('plan|'+p.signalDate,'📊 '+mode.toUpperCase()+' target calculated\nSignal: '+p.signalDate+' | Regime: '+(daily?.regime||p.regime)+'\nTarget exposure: '+(gross*100).toFixed(2)+'%\n'+Object.entries(weights).map(([s,w])=>s+' '+(w*100).toFixed(2)+'%').join(', ')+'\nTarget only, not a fill.');
+  if(daily&&(daily.reduced||daily.regimeChanged))add('daily-risk|'+daily.signalDate+'|'+daily.baselineSignal,'🛡️ SHADOW daily risk review\nSignal: '+daily.signalDate+' | Regime: '+daily.regime+'\nAdvisory exposure: '+(daily.previousGross*100).toFixed(2)+'% → '+(daily.gross*100).toFixed(2)+'%\n'+daily.reason+'\nNo actual orders or liquidation.');
  }
  for(const o of (state.orders||[])){
   if(o.phase==='filled'&&Number(o.filledQty)>0&&o.brokerId)

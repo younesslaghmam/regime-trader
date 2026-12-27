@@ -12,19 +12,22 @@ function enginePanel(rows,unavailable=false,control=null){
  const s=row.state||{},p=s.plan,r=s.risk||{};
  const age=Date.now()-new Date(s.lastTick).getTime();
  const freshness=Number.isFinite(age)&&age>=0&&age<45*60000?'Recent observation':'Older or unavailable observation';
- const weights=Object.entries(p?.weights||{}).sort((a,b)=>b[1]-a[1]);
+ const d=mode==='shadow'&&s.dailyRisk?.baselineSignal===p?.signalDate?s.dailyRisk:null;
+ const weights=Object.entries(d?.weights||p?.weights||{}).sort((a,b)=>b[1]-a[1]);
+ const review=d?'<div class="grid"><div class="tile"><small>Latest reviewed regime</small><strong>'+esc(d.regime)+'</strong></div><div class="tile"><small>Monthly baseline gross</small><strong>'+pct(d.baseGross)+'</strong></div><div class="tile"><small>Effective advisory gross</small><strong>'+pct(d.gross)+'</strong></div><div class="tile"><small>Regime gross cap</small><strong>'+pct(d.cap)+'</strong></div><div class="tile"><small>Basket annualized vol (20 sessions)</small><strong>'+pct(d.volatility)+'</strong></div><div class="tile"><small>Completed review signal</small><strong>'+esc(d.signalDate)+'</strong></div></div><p class="muted">'+esc(d.reason)+' · Reviewed '+esc(d.reviewedAt)+'. No increase between monthly rebalances; advisory only.</p>':mode==='shadow'?'<p class="muted">Daily risk overlay awaiting first review; monthly baseline shown.</p>':'';
+ const warning=s.halted||s.status==='data_error'?'<p class="warn">Last saved target is historical; current engine is halted or data is unavailable.</p>':'';
  const targets=weights.map(([symbol,w])=>'<tr><td>'+esc(symbol)+'</td><td>'+pct(w)+'</td><td>'+money(w*r.equity)+'</td></tr>').join('');
  const ledger=(Array.isArray(s.orders)?s.orders:[]).slice(-20).reverse().map(o=>'<tr><td>'+esc(o.symbol)+'</td><td>'+esc(o.side)+'</td><td>'+esc(o.phase)+(o.cancelOutcome?' · '+esc(o.cancelOutcome):'')+'</td><td>'+esc(o.filledQty)+' / '+esc(o.qty)+'</td></tr>').join('');
  const observed=(Array.isArray(s.observedOrders)?s.observedOrders:[]).slice(0,20).map(o=>'<tr><td>'+esc(o.symbol)+'</td><td>'+esc(o.side)+'</td><td>'+esc(o.status)+'</td><td>'+esc(o.filledQty)+' / '+esc(o.qty)+'</td></tr>').join('');
  return '<section><div class="top"><h2>Strategy engine</h2><span class="pill">'+esc(mode.toUpperCase())+'</span></div>'+
  '<div class="grid"><div class="tile"><small>Engine state</small><strong class="'+(s.halted?'warn':'')+'">'+esc(s.status)+'</strong></div>'+
  '<div class="tile"><small>Regime at signal</small><strong>'+esc(p?.regime)+'</strong></div>'+
- '<div class="tile"><small>Target gross</small><strong>'+pct(weights.reduce((a,b)=>a+b[1],0))+'</strong></div>'+
+ '<div class="tile"><small>Displayed target gross</small><strong>'+pct(weights.reduce((a,b)=>a+b[1],0))+'</strong></div>'+
  '<div class="tile"><small>Observed drawdown</small><strong>'+pct(r.drawdown)+'</strong></div>'+
  '<div class="tile"><small>Observed daily change</small><strong>'+pct(r.daily)+'</strong></div>'+
  '<div class="tile"><small>Paper arming flag</small><strong>'+ (row.armed===true?'Armed':'Disarmed')+'</strong></div></div>'+
  '<p><strong class="warn">Emergency control: '+esc(stopLabel)+'</strong> · '+esc(control?.reason)+'</p><p>'+esc(s.reason)+'</p><p class="muted">'+esc(freshness)+' · '+esc(s.lastTick)+'</p>'+
- '<h2>Latest target · '+esc(p?.signalDate)+'</h2>'+
+ review+warning+'<h2>'+(d?'Effective advisory target · '+esc(d.signalDate):'Latest target · '+esc(p?.signalDate))+'</h2>'+
  (targets?'<div class="table"><table><thead><tr><th>Symbol</th><th>Target weight</th><th>Estimated value</th></tr></thead><tbody>'+targets+'</tbody></table></div>':'<p class="muted">No invested target available.</p>')+
  '<h2 style="margin-top:20px">Persistent engine order ledger</h2>'+
  (ledger?'<div class="table"><table><thead><tr><th>Symbol</th><th>Side</th><th>Broker state</th><th>Filled / qty</th></tr></thead><tbody>'+ledger+'</tbody></table></div>':'<p class="muted">No engine order intents.</p>')+

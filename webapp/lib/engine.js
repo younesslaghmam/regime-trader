@@ -4,6 +4,7 @@ const crypto=require('node:crypto');
 const {notifyState}=require('./engine_alerts');
 const {hashAccount,clientId}=require('./engine_transport');
 const {target,completedHistory,nyDate,dateShift,UNIVERSE}=require('./engine_strategy');
+const {review:reviewDailyRisk,VERSION:DAILY_RISK_VERSION}=require('./daily_risk');
 
 const TERMINAL=new Set(['filled','canceled','expired','rejected','replaced','not_submitted']);
 const LIVE=new Set(['new','accepted','pending_new','accepted_for_bidding','partially_filled','pending_cancel','pending_replace','done_for_day','stopped','suspended','calculated']);
@@ -124,7 +125,21 @@ async function tick({io,state,account,accountKey,armed,mode,env,save,owner,now=n
  if(mode==='shadow'){
   state.observedOrders=orderSummary(await io.get('/v2/orders?status=all&limit=50&direction=desc'));
   if(state.halted){await save();return;}
-  if(state.checkedDay===nyDate(now)&&state.plan&&state.status!=='data_error'){status(state,'shadow_ready','Existing shadow target; no broker writes');await save();return;}
+  const day=nyDate(now);
+  if(state.checkedDay===day&&state.plan&&state.dailyRisk?.version===DAILY_RISK_VERSION&&state.dailyRisk.baselineSignal===state.plan.signalDate&&state.status!=='data_error'){await save();return;}
+  const h=await history(io,now);
+  const sessions=h.sessions;
+  if(!Array.isArray(sessions)||!sessions.length||sessions.at(-1)!==h.signalDate||h.signalDate>=day||sessions.some((d,i)=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||(i>0&&d<=sessions[i-1])))throw Error('Invalid completed session sequence');
+  const since=state.lastRebalance?sessions.filter(d=>d>state.lastRebalance).length:Infinity;
+  if(state.lastRebalance&&h.signalDate<state.lastRebalance)throw Error('Completed history precedes monthly signal');
+  let plan=state.plan;
+  if(!plan||since>=21){
+   const t=target(h.prices);validateWeights(t.weights);
+   plan={signalDate:h.signalDate,tradeDate:day,regime:t.regime,eligible:t.eligible,weights:t.weights,createdAt:now.toISOString(),feed:'iex',complete:true,symbols:Object.keys(t.weights),done:[]};
+  }
+  const daily=reviewDailyRisk({plan,prior:state.dailyRisk,prices:h.prices,signalDate:h.signalDate,now});
+  state.plan=plan;state.dailyRisk=daily;state.lastRebalance=plan.signalDate;state.checkedDay=day;
+  status(state,'shadow_ready',daily.reason+'; advisory only, no broker writes');await save();return;
  }else{
   // Independent durable stop is read before reconciliation or any new intent.
   const control=await io.control();
