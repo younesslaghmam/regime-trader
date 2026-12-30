@@ -45,7 +45,7 @@ function target(data){
 }
 function nyDate(date){const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;}
 function dateShift(date,days){const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
-async function completedHistory(broker,now){
+async function completedHistory(broker,now,{strict=false}={}){
  const today=nyDate(now),start=dateShift(today,-440),end=dateShift(today,-1);
  const calendar=await broker.get('/v2/calendar?'+new URLSearchParams({start,end:today}));
  if(!Array.isArray(calendar))throw Error('Invalid market calendar');
@@ -60,7 +60,16 @@ async function completedHistory(broker,now){
   for(const [sym,bars] of Object.entries(page.bars||{})){
    if(!all.includes(sym)||!Array.isArray(bars))continue;
    by[sym]??={};
-   for(const b of bars){const day=nyDate(new Date(b.t));if(wanted.includes(day)&&Number.isFinite(b.c)&&b.c>0)by[sym][day]=b.c;}
+   for(const b of bars){
+    const stamp=new Date(b.t);
+    if(strict&&(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(b.t||'')||
+       !Number.isFinite(stamp.getTime())||stamp>=now))throw Error('Invalid completed bar timestamp');
+    const day=nyDate(stamp);
+    if(wanted.includes(day)&&Number.isFinite(b.c)&&b.c>0){
+     if(strict&&by[sym][day]!==undefined&&by[sym][day]!==b.c)throw Error('Conflicting adjusted daily bars');
+     by[sym][day]=b.c;
+    }
+   }
   }
   token=page.next_page_token;if(!token)break;
   if(seen.has(token)||i===7)throw Error('Incomplete market data pagination');seen.add(token);

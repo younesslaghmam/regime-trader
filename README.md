@@ -4,9 +4,9 @@
 
 This fork extends the original Python project with a personal Vercel dashboard,
 Supabase persistence, shadow strategy planning and Telegram notifications.
-The cloud deployment is **paper-only, shadow mode by default**. Automatic
-order execution has not been approved or validated with actual paper fills.
-The emergency gate stays closed. Do not configure real-money credentials.
+The cloud deployment is **paper-only, shadow mode by default**. The completed
+manual pilot verified two paper fills. Autonomous execution requires its own
+approval and staged validation. Keep the emergency gate closed during setup.
 
 | Component | Location |
 |---|---|
@@ -16,6 +16,7 @@ The emergency gate stays closed. Do not configure real-money credentials.
 | Daily advisory risk | [webapp/DAILY_RISK.md](webapp/DAILY_RISK.md) |
 | Manual controlled paper pilot | [webapp/PILOT.md](webapp/PILOT.md) |
 | Independent virtual research | [webapp/RESEARCH.md](webapp/RESEARCH.md) |
+| Autonomous paper execution | [webapp/AUTONOMOUS.md](webapp/AUTONOMOUS.md) |
 | Emergency control and runbook | [webapp/EMERGENCY.md](webapp/EMERGENCY.md) |
 | Python paper prototype | `regime_trader/` |
 | Docker monitoring prototype | `deployment/` |

@@ -25,3 +25,7 @@ jobs:
         run: find api lib tests -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Run offline regression tests
         run: npm test
+      - name: Validate autonomous authorization on disposable PostgreSQL
+        run: |
+          npm install --prefix "$RUNNER_TEMP/regime-pg" --no-audit --no-fund --ignore-scripts @electric-sql/pglite@0.6.4
+          REGIME_PGLITE_MODULE="$RUNNER_TEMP/regime-pg/node_modules/@electric-sql/pglite" node --test integration/autonomous_sql.test.js
