@@ -10,7 +10,7 @@ const symbol=/^[A-Z]{1,6}$/;
 function safeGet(path){
  return exact.has(path)||/^\/v2\/calendar\?/.test(path)||
  /^\/v2\/orders\?(status=open&limit=500|status=all&limit=50&direction=desc)$/.test(path)||
- /^\/v2\/orders:by_client_order_id\?client_order_id=rt-[a-f0-9]{32}$/.test(path)||
+ /^\/v2\/orders:by_client_order_id\?client_order_id=r[ta]-[a-f0-9]{32}$/.test(path)||
  /^\/v2\/assets\/[A-Z]{1,6}$/.test(path);
 }
 function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
@@ -54,12 +54,33 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
       throw Error('Paper cancellation not authorized');
   return req(PAPER+'/v2/orders/'+brokerId,{method:'DELETE',headers:brokerHeaders});
  }
+ async function submitAutonomous(order,args,snapshot){
+  if(env.ENGINE_MODE!=='shadow'||env.AUTO_PAPER_MODE!=='execute'||
+      env.AUTO_PAPER_ACK!=='I_ACCEPT_AUTONOMOUS_PAPER_V1'||env.AUTO_PAPER_ACCOUNT_KEY!==args.p_account||
+      !/^[a-f0-9]{64}$/.test(args.p_account||'')||
+      !symbol.test(order.symbol)||!['buy','sell'].includes(order.side)||
+      !/^ra-[a-f0-9]{32}$/.test(order.client_order_id)||
+      !/^\d+(\.\d{1,9})?$/.test(order.qty)||Number(order.qty)<=0||
+      !/^\d+\.\d{2}$/.test(order.limit_price)||Number(order.limit_price)<1||
+      order.type!=='limit'||order.time_in_force!=='day'||order.extended_hours!==false)
+    throw Error('Autonomous transport prerequisites missing');
+  const approval=await rpc('auto_v1_authorize',{...args,p_order:order,p_snapshot:snapshot});
+  if(approval===null)return {denied:true};
+  const expiry=Date.parse(approval?.valid_until);
+  if(!Number.isFinite(expiry)||Date.now()>=expiry||expiry>Date.now()+6000||
+     Object.keys(approval.order||{}).length!==Object.keys(order).length||
+     !Object.entries(order).every(([key,value])=>approval.order[key]===value))
+    throw Error('Autonomous reservation cannot be used');
+  const remote=await req(PAPER+'/v2/orders',{method:'POST',
+    headers:{...brokerHeaders,'Content-Type':'application/json'},body:JSON.stringify(order)});
+  return {remote};
+ }
  const db=env.SUPABASE_URL,key=env.SUPABASE_SERVICE_KEY;
  if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(db||'')||
     !(key?.startsWith('sb_secret_')||key?.startsWith('eyJ')))throw Error('Database config invalid');
  const dbHeaders={apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'};
  const rpc=(name,body)=>{
-  if(!['engine_claim','engine_save','engine_release','engine_can_pilot_submit','engine_can_cancel'].includes(name))throw Error('RPC not allowed');
+  if(!['engine_claim','engine_save','engine_release','engine_can_pilot_submit','engine_can_cancel','auto_v1_claim','auto_v1_save','auto_v1_release','auto_v1_authorize','auto_v1_observe'].includes(name))throw Error('RPC not allowed');
   return req(db+'/rest/v1/rpc/'+name,{method:'POST',headers:dbHeaders,body:JSON.stringify(body)});
  };
  const state=async account=>{
@@ -72,7 +93,17 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
   if(!Array.isArray(rows)||rows.length!==1||typeof rows[0].stopped!=='boolean')throw Error('Emergency control unavailable');
   return rows[0];
  };
- return {get,data,submit,cancel,rpc,state,control};
+ const autonomousView=async account=>{
+  if(!/^[a-f0-9]{64}$/.test(account))throw Error('Invalid account hash');
+  return Promise.all([
+   ['runtime','state,halted_at,halt_reason',''],
+   ['control','stage,armed_until,initialized_at',''],
+   ['orders','id,symbol,side,phase,qty,price,fill_qty,fill_price,updated_at,broker_id','&order=created_at.desc&limit=12'],
+   ['daily_marks','trade_day,mark','&order=trade_day.desc&limit=90']
+  ].map(([table,select,query])=>req(db+'/rest/v1/auto_v1_'+table+'?'+new URLSearchParams({
+     account_key:'eq.'+account,select})+query,{method:'GET',headers:dbHeaders})));
+ };
+ return {get,data,submit,cancel,rpc,state,control,submitAutonomous,autonomousView};
 }
 const hashAccount=id=>crypto.createHash('sha256').update(String(id)).digest('hex');
 const clientId=(account,signal,symbol,side)=>'rt-'+crypto.createHash('sha256')
