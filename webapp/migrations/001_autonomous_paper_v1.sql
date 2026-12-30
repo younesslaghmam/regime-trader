@@ -327,6 +327,24 @@ begin
   return true;
 end $$;
 
+-- A stop transition revokes outstanding approval. A later stop release alone
+-- cannot reuse approval from before the emergency.
+create function public.auto_v1_disarm_on_stop()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  if new.stopped and not old.stopped then
+    with revoked as (
+      update public.auto_v1_control set armed_until=null where armed_until is not null returning account_key
+    )
+    insert into public.auto_v1_operator_log(account_key,action,reason)
+      select account_key,'stop_disarm','Shared emergency stop activated' from revoked;
+  end if;
+  return new;
+end $$;
+create trigger auto_v1_disarm_on_stop after update of stopped on public.paper_engine_control
+for each row execute function public.auto_v1_disarm_on_stop();
+revoke all on function public.auto_v1_disarm_on_stop() from public,anon,authenticated,service_role;
+
 create function public.auto_v1_exclude_pilot()
 returns trigger language plpgsql security definer set search_path='' as $$
 begin

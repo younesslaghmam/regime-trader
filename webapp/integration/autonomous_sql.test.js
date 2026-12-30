@@ -85,6 +85,8 @@ test('disposable PostgreSQL: migration, owner-only arming, stop, fencing, reserv
     assert.deepEqual(results.find(Boolean).order,order);
     assert.equal(await scalar('select count(*)::int result from public.auto_v1_orders'),1);
     await db.exec('update public.paper_engine_control set stopped=true');
+    assert.equal(await scalar('select armed_until result from public.auto_v1_control'),null);
+    assert.equal(await scalar("select count(*)::int result from public.auto_v1_operator_log where action='stop_disarm'"),1);
     assert.equal(await observe('partially_filled',.04,99),true,'observation works while stopped');
     assert.equal(await observe('accepted',0,null),false,'fill cannot regress');
     assert.equal(await observe('filled',.04,99),false,'filled must be complete');

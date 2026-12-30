@@ -155,7 +155,7 @@ select public.auto_v1_operate('<account_hash>','full',
 
 ### 4. Stop, recover or roll back
 
-Set the shared stop first. Inspect the database ledger **and** broker by immutable client ID for any live or just-authorized orders. If needed, cancel the verified order through the paper broker console, then confirm the final status and fills. Preserve both ledgers. Reconciliation can continue with `AUTO_PAPER_MODE=shadow`. Use `off` only after all pending orders are addressed or a manual reconciliation owner takes over.
+Set the shared stop first. The transition revokes the existing autonomous approval. Releasing the stop later requires fresh arming for autonomous orders. Inspect the database ledger **and** broker by immutable client ID for any live or just-authorized orders. If needed, cancel the verified order through the paper broker console, then confirm the final status and fills. Preserve both ledgers. Reconciliation can continue with `AUTO_PAPER_MODE=shadow`. Use `off` only after all pending orders are addressed or a manual reconciliation owner takes over.
 
 ```sql
 update public.paper_engine_control set stopped=true,reason='Operator stop REPLACE-ME',
