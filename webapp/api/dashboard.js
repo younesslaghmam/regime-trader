@@ -1,8 +1,8 @@
-const {dashboardAuth,snapshot,history,headers}=require('../lib/paper');
+const {dashboardAuth,snapshot,headers}=require('../lib/paper');
 const {transport}=require('../lib/engine_transport');
 const {performanceHistory}=require('../lib/performance');
 const {latest:researchLatest}=require('../lib/research_store');
-const {dashboardStatus}=require('../lib/dashboard_store');
+const {dashboardStatus,dashboardHistory,allowedRanges}=require('../lib/dashboard_store');
 const {renderDashboard}=require('../lib/dashboard_page');
 
 async function handler(req,res) {
@@ -18,15 +18,19 @@ async function handler(req,res) {
     const s=await snapshot(), io=transport();
     const autoEnabled=['shadow','execute'].includes(process.env.AUTO_PAPER_MODE);
     const bound=autoEnabled?process.env.AUTO_PAPER_ACCOUNT_KEY===s.account_key:null;
+    const url=new URL(req.url||'/api/dashboard','http://localhost');
+    const range=Object.hasOwn(allowedRanges,url.searchParams.get('range'))?url.searchParams.get('range'):'week';
+    const view=Object.hasOwn({standard:1,zoom:1,return:1},url.searchParams.get('view'))?
+      url.searchParams.get('view'):'standard';
     const [hourly,legacy,stop,performance,research,autonomous,metadata]=await Promise.allSettled([
-      history(s.account_key),io.state(s.account_key),io.control(),performanceHistory(s.account_key),
+      dashboardHistory(s.account_key,range),io.state(s.account_key),io.control(),performanceHistory(s.account_key),
       researchLatest(),bound?io.autonomousView(s.account_key):null,dashboardStatus(s.account_key)
     ]);
     return res.end(renderDashboard({snapshot:s,rows:hourly.value,historyError:hourly.status==='rejected',
       engineRows:legacy.value,engineError:legacy.status==='rejected',control:stop.value,
       performanceRows:performance.value,performanceError:performance.status==='rejected',
       researchRow:research.value,researchError:research.status==='rejected',
-      autoView:autonomous.value,autoEnabled,autoError:autonomous.status==='rejected',bound,meta:metadata.value,
+      autoView:autonomous.value,autoEnabled,autoError:autonomous.status==='rejected',bound,meta:metadata.value,range,view,
       executionConfigured:process.env.AUTO_PAPER_MODE==='execute' && process.env.ENGINE_MODE==='shadow' &&
         process.env.AUTO_PAPER_ACK==='I_ACCEPT_AUTONOMOUS_PAPER_V1'}));
   }catch{

@@ -98,7 +98,7 @@ function transport(env=process.env,fetcher=fetch,deadline=Date.now()+48000){
   return Promise.all([
    ['runtime','state,halted_at,halt_reason',''],
    ['control','stage,armed_until,initialized_at',''],
-   ['orders','id,symbol,side,phase,qty,price,fill_qty,fill_price,updated_at,broker_id','&order=created_at.desc&limit=12'],
+   ['orders','symbol,side,phase,terminal,qty,price,fill_qty,fill_price,trade_day,updated_at,evidence','&order=created_at.desc&limit=12'],
    ['daily_marks','trade_day,mark','&order=trade_day.desc&limit=90']
   ].map(([table,select,query])=>req(db+'/rest/v1/auto_v1_'+table+'?'+new URLSearchParams({
      account_key:'eq.'+account,select})+query,{method:'GET',headers:dbHeaders})));

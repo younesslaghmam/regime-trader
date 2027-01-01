@@ -1,7 +1,6 @@
 // All dynamic strings escaped. Dashboard remains read-only.
 const esc=s=>String(s??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pct=n=>Number.isFinite(n)?(n*100).toFixed(2)+'%':'—';
-const money=n=>Number.isFinite(n)?'$'+n.toFixed(2):'—';
+const {pct,usd:money}=require('./dashboard_format');
 function enginePanel(rows,unavailable=false,control=null){
  const stopLabel=control?.stopped===false?'Stop flag clear (not authorization)':control?.stopped===true?'STOP ACTIVE':'Unknown — submission denied';
  if(unavailable)return '<section><h2>Engine status</h2><p class="warn">Engine state unavailable. Run migration and verify schedule.</p></section>';
@@ -21,7 +20,7 @@ function enginePanel(rows,unavailable=false,control=null){
  const observed=(Array.isArray(s.observedOrders)?s.observedOrders:[]).slice(0,20).map(o=>'<tr><td>'+esc(o.symbol)+'</td><td>'+esc(o.side)+'</td><td>'+esc(o.status)+'</td><td>'+esc(o.filledQty)+' / '+esc(o.qty)+'</td></tr>').join('');
  return '<section><div class="top"><h2>Strategy engine</h2><span class="pill">'+esc(mode.toUpperCase())+'</span></div>'+
  '<div class="grid"><div class="tile"><small>Engine state</small><strong class="'+(s.halted?'warn':'')+'">'+esc(s.status)+'</strong></div>'+
- '<div class="tile"><small>Regime at signal</small><strong>'+esc(p?.regime)+'</strong></div>'+
+ '<div class="tile"><small>Monthly baseline regime</small><strong>'+esc(p?.regime)+'</strong></div>'+
  '<div class="tile"><small>Displayed target gross</small><strong>'+pct(weights.reduce((a,b)=>a+b[1],0))+'</strong></div>'+
  '<div class="tile"><small>Observed drawdown</small><strong>'+pct(r.drawdown)+'</strong></div>'+
  '<div class="tile"><small>Observed daily change</small><strong>'+pct(r.daily)+'</strong></div>'+
