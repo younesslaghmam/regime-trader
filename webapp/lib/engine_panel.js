@@ -28,11 +28,11 @@ function enginePanel(rows,unavailable=false,control=null){
  '<div class="tile"><small>Paper arming flag</small><strong>'+ (row.armed===true?'Armed':'Disarmed')+'</strong></div></div>'+
  '<p><strong class="warn">Emergency control: '+esc(stopLabel)+'</strong> · '+esc(control?.reason)+'</p><p>'+esc(s.reason)+'</p><p class="muted">'+esc(freshness)+' · '+esc(s.lastTick)+'</p>'+
  review+warning+'<h2>'+(d?'Effective advisory target · '+esc(d.signalDate):'Latest target · '+esc(p?.signalDate))+'</h2>'+
- (targets?'<div class="table"><table><thead><tr><th>Symbol</th><th>Target weight</th><th>Estimated value</th></tr></thead><tbody>'+targets+'</tbody></table></div>':'<p class="muted">No invested target available.</p>')+
+ (targets?'<div class="table" tabindex="0" role="region" aria-label="Shadow target allocation"><table><thead><tr><th>Symbol</th><th>Target weight</th><th>Estimated value</th></tr></thead><tbody>'+targets+'</tbody></table></div>':'<p class="muted">No invested target available.</p>')+
  '<h2 style="margin-top:20px">Persistent engine order ledger</h2>'+
- (ledger?'<div class="table"><table><thead><tr><th>Symbol</th><th>Side</th><th>Broker state</th><th>Filled / qty</th></tr></thead><tbody>'+ledger+'</tbody></table></div>':'<p class="muted">No engine order intents.</p>')+
+ (ledger?'<div class="table" tabindex="0" role="region" aria-label="Legacy engine order ledger"><table><thead><tr><th>Symbol</th><th>Side</th><th>Broker state</th><th>Filled / qty</th></tr></thead><tbody>'+ledger+'</tbody></table></div>':'<p class="muted">No engine order intents.</p>')+
  '<h2 style="margin-top:20px">Recent observed paper orders (shadow mode)</h2>'+
- (observed?'<div class="table"><table><thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th>Filled / qty</th></tr></thead><tbody>'+observed+'</tbody></table></div>':'<p class="muted">No observed orders.</p>')+
+ (observed?'<div class="table" tabindex="0" role="region" aria-label="Shadow observed orders"><table><thead><tr><th>Symbol</th><th>Side</th><th>Status</th><th>Filled / qty</th></tr></thead><tbody>'+observed+'</tbody></table></div>':'<p class="muted">No observed orders.</p>')+
  '<p class="muted">Target only, not a fill or a recommendation. Scheduled loss checks are not continuous and a latched halt blocks new orders; it does not liquidate holdings. In armed paper-account configuration only, verified engine-owned pending orders may receive a cancellation request; check Alpaca for confirmation. No live trading.</p></section>';
 }
 module.exports={enginePanel};
