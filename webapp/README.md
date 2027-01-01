@@ -31,7 +31,7 @@ key (sb_secret_... or legacy service_role JWT), NOT a publishable/anon key.
 Free projects can pause for inactivity; no availability guarantee.
 Only account-key hash, observation time, balances, counts and market status
 are persisted. Live holdings/orders are requested on demand and not stored.
-The chart displays up to 168 hourly observations, not official closing NAV.
+The dashboard offers bounded 24-hour, 7-day, 30-day and available-history equity views, not official closing NAV. See [Dashboard V1.3](DASHBOARD_V13.md) for definitions and review instructions.
 
 ## 3. Link a NEW personal Vercel Hobby project
 
