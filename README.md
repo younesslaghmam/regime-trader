@@ -13,6 +13,7 @@ approval and staged validation. Keep the emergency gate closed during setup.
 | Active cloud engine and dashboard | `webapp/` on `vercel-paper-engine` |
 | Setup and monitoring | [webapp/README.md](webapp/README.md) |
 | Telegram portfolio monitoring | [webapp/TELEGRAM_V11.md](webapp/TELEGRAM_V11.md) |
+| Responsive paper dashboard | [webapp/DASHBOARD_V12.md](webapp/DASHBOARD_V12.md) |
 | Shadow engine and order lifecycle | [webapp/ENGINE.md](webapp/ENGINE.md) |
 | Daily advisory risk | [webapp/DAILY_RISK.md](webapp/DAILY_RISK.md) |
 | Manual controlled paper pilot | [webapp/PILOT.md](webapp/PILOT.md) |
