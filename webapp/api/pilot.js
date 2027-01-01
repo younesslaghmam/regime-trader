@@ -4,6 +4,7 @@ const {dashboardAuth,cronAuth,snapshot,headers}=require('../lib/paper');
 const {transport}=require('../lib/engine_transport');
 const {runEngine}=require('../lib/engine');
 const {telegramSender}=require('../lib/engine_alerts');
+const {legacySender}=require('../lib/telegram_monitor');
 const {SYMBOL,MAX_BUY_USD,ACK,CONFIRM}=require('../lib/paper_pilot');
 function preflight(s,rows,control,env=process.env){
  const paper=rows.find(x=>x.mode==='paper'),orders=paper?.state?.orders||[];
@@ -41,7 +42,7 @@ async function handler(req,res){
  if(process.env.ENGINE_MODE!=='paper'||process.env.ENGINE_PILOT_ACK!==ACK)
   return respond(403,{ok:false,reason:'Manual paper pilot disabled'});
  try{
-  const result=await runEngine({io:transport(),send:telegramSender(),pilotAction:action});
+  const result=await runEngine({io:transport(),send:legacySender(telegramSender),pilotAction:action});
   return respond(result.ok?200:502,result);
  }catch{return respond(502,{ok:false,reason:'Pilot prerequisites unavailable'});}
 }

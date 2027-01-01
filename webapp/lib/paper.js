@@ -37,6 +37,8 @@ async function snapshot(env=process.env,fetcher=fetch) {
   if(!a.id||!Array.isArray(p)||!Array.isArray(o)||typeof c.is_open!=='boolean') throw Error('Invalid paper response');
   return {account_key:crypto.createHash('sha256').update(String(a.id)).digest('hex'),
     observed_at:new Date().toISOString(),equity:num(a.equity),cash:num(a.cash),buying_power:num(a.buying_power),
+    last_equity:a.last_equity!=null&&Number.isFinite(Number(a.last_equity))&&Number(a.last_equity)>0?Number(a.last_equity):null,
+    order_refs:o.map(x=>({client_order_id:x.client_order_id})),
     market_open:c.is_open,next_open:c.next_open,account_status:String(a.status),blocked:a.trading_blocked!==false,
     positions:p.map(x=>({symbol:String(x.symbol),qty:num(x.qty),value:num(x.market_value),pnl:num(x.unrealized_pl)})),
     orders:o.map(x=>({symbol:String(x.symbol),side:String(x.side),status:String(x.status),qty:String(x.qty??'—'),filled:String(x.filled_qty??'—')}))};
